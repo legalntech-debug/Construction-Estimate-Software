@@ -14,7 +14,7 @@ import BoundaryLabels from "../components/BoundaryLabels";
 import RoadRenderer from "../components/RoadRenderer";
 import { DEFAULT_FLOOR_PLANNING_SETTINGS, FloorData, FloorPlanningSettings as FloorPlanningSettingsType, FloorRoom, PlanningMode, PlotDimensions, PlotShape } from "../engine/planningTypes";
 import { calculateSetbacks } from "../engine/setbackRules";
-import { completeQuadSides, quadFromDims, polygonArea, buildPlotShapeFit, rectForArea } from "../engine/plotShapeFit";
+import { completeQuadSides, quadFromDims, polygonArea, buildPlotShapeFit, rectForArea, lShapeFromDims } from "../engine/plotShapeFit";
 import { generateCompleteConstructionPlan } from "../engine/planGenerator";
 import { generateCadVectorBlueprint } from "../engine/cad/cadRenderer";
 import { supabase } from "@/lib/supabase";
@@ -300,6 +300,15 @@ export default function ConstructionPlanInput() {
   const isQuadPlot = ["IRREGULAR", "TRAPEZOIDAL"].includes(String(plotShape).toUpperCase());
   const hasPlotAngle = Object.values(plotShapeParams.angles || {}).some((v) => Number(v));
   let plotArea = frontWidthFt * depthFt;
+  // v27: L-SHAPE -> 6-vertex polygon ka asli area
+  const isLPlot = String(plotShape).toUpperCase().includes("L-SHAPE");
+  const isPolyPlot = isQuadPlot || isLPlot;
+  if (isLPlot) {
+    try {
+      const lg = lShapeFromDims({ A: sideFtOf("A"), B: sideFtOf("B"), C: sideFtOf("C"), D: sideFtOf("D"), E: (plotDimensions as any).E, F: (plotDimensions as any).F }, String(plotShape));
+      if (lg && lg.area > 1) plotArea = Number(lg.area.toFixed(2));
+    } catch (e) { /* A x C */ }
+  }
   if (isQuadPlot && !hasPlotAngle) {
     try {
       const qs = completeQuadSides(sideFtOf("A"), sideFtOf("B"), sideFtOf("C"), sideFtOf("D"));
@@ -323,7 +332,7 @@ export default function ConstructionPlanInput() {
 
     const currentWidth = frontWidthFt;
     const currentLength = depthFt;
-    const calculatedArea = Number((isQuadPlot ? plotArea : currentWidth * currentLength).toFixed(2));
+    const calculatedArea = Number((isPolyPlot ? plotArea : currentWidth * currentLength).toFixed(2));
 
     setFloorData(prev => {
       const updated = { ...prev };
@@ -358,7 +367,7 @@ export default function ConstructionPlanInput() {
       });
       return updated;
     });
-  }, [frontWidthFt, depthFt, selectedFloors, plotArea, isQuadPlot]);
+  }, [frontWidthFt, depthFt, selectedFloors, plotArea, isPolyPlot]);
 
   const floorBuiltUpAreas = React.useMemo(() => {
     const map: Record<string, number> = {};
@@ -395,6 +404,14 @@ export default function ConstructionPlanInput() {
 
   // v26: irregular plot ke andar ka max rectangle (core) - user ka specific area isi me RECTANGULAR banta hai
   const irregularCoreOuter = (): { w: number; l: number } | null => {
+    if (isLPlot) {
+      try {
+        const lg = lShapeFromDims({ A: sideFtOf("A"), B: sideFtOf("B"), C: sideFtOf("C"), D: sideFtOf("D"), E: (plotDimensions as any).E, F: (plotDimensions as any).F }, String(plotShape));
+        if (!lg) return null;
+        const fitL = buildPlotShapeFit({ dims: { A: lg.W, B: lg.W, C: lg.H, D: lg.H }, shape: String(plotShape), vertices: lg.poly, setbacks: { front: 0, rear: 0, left: 0, right: 0 }, wall: 4 / 12, roadBottom: true });
+        return fitL ? { w: fitL.core.w + 2 * fitL.wall, l: fitL.core.h + 2 * fitL.wall } : null;
+      } catch (e) { return null; }
+    }
     if (!isQuadPlot || hasPlotAngle) return null;
     try {
       const qs = completeQuadSides(sideFtOf("A"), sideFtOf("B"), sideFtOf("C"), sideFtOf("D"));
@@ -409,9 +426,9 @@ export default function ConstructionPlanInput() {
     const core = !isTowerF ? irregularCoreOuter() : null;
     setFloorData(prev => {
       const base: any = prev[floor] || { width: 0, length: 0 };
-      // irregular plot: specific area -> rectangular dimensions (core ke andar)
-      if (core && areaVal > 0 && areaVal < plotArea * 0.97) {
-        // user ne width/length khud di thi (area = w x l) -> wahi rakho, warna area se rectangular dims nikalo
+      if (base.userL) return prev;      // L floor ka area dimensions (A, D, E, F) se tay hota hai
+      // v28: irregular / L plot - rectangle tabhi banta hai jab user "RECTANGULAR BANAO" dabaye (ya khud width/length de); area badalne par rectangle (agar laga ho) usi area se update
+      if (core && base.userRect && areaVal > 0 && areaVal < plotArea * 0.97) {
         if (Number(base.width) > 0 && Number(base.length) > 0 && Math.abs(Number(base.width) * Number(base.length) - areaVal) < 0.5) {
           return { ...prev, [floor]: { ...base, area: areaVal, userDims: true, userRect: true } as any };
         }
@@ -422,13 +439,76 @@ export default function ConstructionPlanInput() {
     });
   };
 
+  // v28: "RECTANGULAR BANAO" - sirf tab dikhta hai jab irregular / L plot par user ne polygon se chhota area diya ho
+  const floorRectStatus = (floor: string): "OFFER" | "APPLIED" | null => {
+    if (!isPolyPlot || isLPlot || floor.toUpperCase().includes("TOWER") || floor.toUpperCase().includes("MUMTY")) return null;   // L plot: neeche "floor shape" select hai
+    const fd: any = floorData[floor];
+    if (!fd) return null;
+    if (fd.userRect) return "APPLIED";
+    return fd.userDims && Number(fd.area) > 0 && Number(fd.area) < plotArea * 0.97 ? "OFFER" : null;
+  };
+  const makeFloorRectangular = (floor: string) => {
+    const core = irregularCoreOuter();
+    setFloorData(prev => {
+      const base: any = prev[floor];
+      if (!base || !(Number(base.area) > 0)) return prev;
+      const d = core ? rectForArea(Number(base.area), core.w, core.l) : { w: Number(base.width) || 0, l: Number(base.length) || 0 };
+      return { ...prev, [floor]: { ...base, width: d.w, length: d.l, userDims: true, userRect: true } as any };
+    });
+  };
+  // v33: L plot - har floor ke liye shape option: POORA PLOT (L) / RECTANGLE / apna L-SHAPE (A, D, E, F)
+  const isTowerName = (f: string) => f.toUpperCase().includes("TOWER") || f.toUpperCase().includes("MUMTY");
+  const floorShapeMode = (floor: string): "PLOT" | "RECT" | "L" => { const fd: any = floorData[floor]; return fd?.userL ? "L" : fd?.userRect ? "RECT" : "PLOT"; };
+  const floorLDims = (floor: string) => { const d: any = (floorData[floor] as any)?.lDims || {}; return { A: Number(d.A) || 0, D: Number(d.D) || 0, E: Number(d.E) || 0, F: Number(d.F) || 0 }; };
+  const lAreaOf = (d: { A: number; D: number; E: number; F: number }) => (d.A > 0 && d.D > 0 && d.E < d.A && d.F < d.D ? Number((d.A * d.D - d.E * d.F).toFixed(2)) : 0);
+  const setFloorShapeMode = (floor: string, mode: "PLOT" | "RECT" | "L") => {
+    if (mode === "PLOT") { resetFloorShape(floor); return; }
+    if (mode === "RECT") {
+      const core = irregularCoreOuter();
+      setFloorData(prev => {
+        const base: any = prev[floor] || {};
+        const coreArea = core ? core.w * core.l : plotArea;
+        const a0 = Math.min(Number(base.area) > 0 && !base.userL ? Number(base.area) : plotArea, coreArea);
+        const d = core ? rectForArea(a0, core.w, core.l) : { w: Number(base.width) || 0, l: Number(base.length) || 0 };
+        return { ...prev, [floor]: { ...base, width: d.w, length: d.l, area: Number((d.w * d.l).toFixed(2)), userDims: true, userRect: true, userL: false, lDims: undefined } as any };
+      });
+      return;
+    }
+    // L: plot ke L se shuru karo (user ghata sakta hai)
+    let lg: any = null;
+    try { lg = lShapeFromDims({ A: sideFtOf("A"), B: sideFtOf("B"), C: sideFtOf("C"), D: sideFtOf("D"), E: (plotDimensions as any).E, F: (plotDimensions as any).F }, String(plotShape)); } catch (e) { lg = null; }
+    const d = lg ? { A: lg.W, D: lg.H, E: lg.notchW, F: lg.notchH } : { A: frontWidthFt, D: depthFt, E: 0, F: 0 };
+    setFloorData(prev => {
+      const base: any = prev[floor] || {};
+      return { ...prev, [floor]: { ...base, lDims: d, width: d.A, length: d.D, area: lAreaOf(d) || Number(plotArea.toFixed(2)), userDims: true, userRect: false, userL: true } as any };
+    });
+  };
+  const setFloorLDim = (floor: string, key: "A" | "D" | "E" | "F", val: number) => {
+    setFloorData(prev => {
+      const base: any = prev[floor];
+      if (!base) return prev;
+      const d = { ...floorLDims(floor), ...(base.lDims || {}), [key]: val };
+      const a = lAreaOf(d);
+      return { ...prev, [floor]: { ...base, lDims: d, width: d.A, length: d.D, area: a || base.area, userDims: true, userRect: false, userL: true } as any };
+    });
+  };
+  const resetFloorShape = (floor: string) => {
+    setFloorData(prev => {
+      const base: any = prev[floor];
+      if (!base) return prev;
+      return { ...prev, [floor]: { ...base, width: frontWidthFt, length: depthFt, area: Number(plotArea.toFixed(2)), userDims: false, userRect: false, userL: false, lDims: undefined } as any };
+    });
+  };
+
   const updateFloorDimensions = (floor: string, width: number, length: number, opts?: { auto?: boolean; area?: number }) => {
     const area = opts?.area && opts.area > 0 ? Number(opts.area.toFixed(2)) : Number((width * length).toFixed(2));
     const isTowerF = floor.toUpperCase().includes("TOWER") || floor.toUpperCase().includes("MUMTY");
+    if (opts?.auto && (floorData[floor] as any)?.userL) return;       // apna L-shape wala floor auto sync me nahi badalta
     setFloorData(prev => ({
       ...prev,
       [floor]: {
         ...(prev[floor] || { area: 0 }),
+        userL: false, lDims: undefined,
         width,
         length,
         area: area > 0 ? area : (prev[floor]?.area || 0),
@@ -456,7 +536,7 @@ export default function ConstructionPlanInput() {
       }
     } else if (coverageType === "100_PERCENT") {
       if (frontWidthFt > 0 && depthFt > 0) {
-        updateFloorDimensions("GROUND FLOOR", frontWidthFt, depthFt, { auto: true, area: isQuadPlot ? plotArea : undefined });   // irregular: GF area = polygon area (A x C nahi)
+        updateFloorDimensions("GROUND FLOOR", frontWidthFt, depthFt, { auto: true, area: isPolyPlot ? plotArea : undefined });   // irregular: GF area = polygon area (A x C nahi)
       }
     }
   }, [
@@ -829,7 +909,7 @@ export default function ConstructionPlanInput() {
         F: Number(plotDimensions.F) || 0,
         width: safeA,
         length: safeC,
-        area: isQuadShapeGen && plotArea > 0 ? plotArea : safeA * safeC,   // v26: irregular = polygon area
+        area: (isQuadShapeGen || shapeUpper.includes("L-SHAPE")) && plotArea > 0 ? plotArea : safeA * safeC,   // v26: irregular = polygon area
       };
 
       const safePlotArea = safePlotDimensions.area > 0
@@ -1207,6 +1287,8 @@ export default function ConstructionPlanInput() {
         setSettingsFloor={(floor) => { if (floor) ensureFloorSettings(floor); setSettingsFloor(floor); }}
         updateFloorSettings={updateFloorSettings}
         updateFloorAreaDirect={updateFloorAreaDirect}
+        shapeRect={{ status: floorRectStatus, make: makeFloorRectangular, reset: resetFloorShape,
+          lShape: { enabled: (f: string) => isLPlot && !isTowerName(f), mode: floorShapeMode, setMode: setFloorShapeMode, dims: floorLDims, setDim: setFloorLDim } }}
         updateFloorDimensions={updateFloorDimensions}
         applyBhkTemplate={applyBhkTemplate}
         openFloorCadModal={(_floor) => setIsCadModalOpen(true)}

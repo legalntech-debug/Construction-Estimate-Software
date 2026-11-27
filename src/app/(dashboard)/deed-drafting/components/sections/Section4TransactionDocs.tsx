@@ -83,16 +83,16 @@ export default function Section4TransactionDocs({ formData, setFormData, handleC
               />
             </div>
             <div>
-              <label className="block text-[10px] sm:text-[11px] font-bold text-gray-700 mb-1">TOTAL CONSIDERATION / AGREEMENT AMOUNT (₹) *</label>
-              <input 
-                type="text" 
-                name="considerationAmount" 
-                required
-                placeholder="e.g. 15,00,000" 
-                value={formData.considerationAmount} 
-                onChange={handleChange} 
-                className="w-full p-2 border rounded text-xs sm:text-sm bg-white font-bold text-blue-900 uppercase" 
+              <label className="block text-[10px] sm:text-[11px] font-bold text-gray-700 mb-1">TOTAL CONSIDERATION / AGREEMENT AMOUNT (₹) <span className="font-normal text-gray-500">(Optional)</span></label>
+              <input
+                type="text"
+                name="considerationAmount"
+                placeholder="e.g. 15,00,000"
+                value={formData.considerationAmount}
+                onChange={handleChange}
+                className="w-full p-2 border rounded text-xs sm:text-sm bg-white font-bold text-blue-900 uppercase"
               />
+              <p className="text-[10px] text-gray-500 mt-1">खाली छोड़ने पर draft में राशि की जगह खाली (.....) छोड़ दी जाएगी, बाद में भर सकते हैं।</p>
             </div>
           </div>
 

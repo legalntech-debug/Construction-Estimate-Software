@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Section1CaseInfo from "./sections/Section1CaseInfo";
 import Section2Parties from "./sections/Section2Parties";
@@ -134,6 +134,23 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
   
   const [generatedDocHtml, setGeneratedDocHtml] = useState<string | null>(null);
   const [currentRefNo, setCurrentRefNo] = useState<string>("");
+  // Admin "View only" preview: kuch bhi DB (service_records / mis_records) me save nahi hota
+  const [isViewOnly, setIsViewOnly] = useState(false);
+  const [roleLoaded, setRoleLoaded] = useState(false);
+
+  // Synchronous guards (state async hota hai, isliye double-click / re-submit me ek hi draft 2 bar save ho jata tha)
+  const isSubmittingRef = useRef(false);
+  const savedRefNoRef = useRef<string>("");
+
+  const applyRefNo = (refNo: string) => {
+    savedRefNoRef.current = refNo;
+    setCurrentRefNo(refNo);
+  };
+
+  const finishGenerating = () => {
+    isSubmittingRef.current = false;
+    setIsGenerating(false);
+  };
 
   /* ============================================================
      ✅ NEW: STATE-WISE PRICING DISPLAY (from pricing_config)
@@ -223,6 +240,8 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
      ✅ EFFECT 1: Restore saved draft data (from dashboard reopen)
      ============================================================ */
   useEffect(() => {
+    // Role load hone se pehle 60-day lock mat lagao (default role "user" hota hai, admin bhi lock ho jata tha)
+    if (!roleLoaded) return;
     const savedDraft = localStorage.getItem("deedDraftData");
     if (savedDraft) {
       try {
@@ -247,7 +266,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         }));
 
         if (parsedData.ref_no || parsedData.refNo) {
-          setCurrentRefNo(parsedData.ref_no || parsedData.refNo);
+          applyRefNo(parsedData.ref_no || parsedData.refNo);
         }
 
         localStorage.removeItem("deedDraftData");
@@ -255,7 +274,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         console.error("Error parsing saved deed draft data:", e);
       }
     }
-  }, [userRole]);
+  }, [userRole, roleLoaded]);
 
   /* ============================================================
      ✅ EFFECT 2: Restore form data after payment cancel/fail
@@ -306,6 +325,8 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         }
       } catch (err) {
         console.error("Error fetching user profile:", err);
+      } finally {
+        setRoleLoaded(true);
       }
     };
 
@@ -324,7 +345,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
     if (window.confirm("Are you sure you want to clear all form fields?")) {
       localStorage.removeItem("deedDraftFormBackup");
       // Forget any reopened record so the next draft is treated as a fresh entry
-      setCurrentRefNo("");
+      applyRefNo("");
       setGeneratedDocHtml(null);
       
       setFormData({
@@ -402,7 +423,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
     const buyerNameClean = formData.buyers?.[0]?.name
       ? formData.buyers[0].name.replace(/[^a-zA-Z0-9]/g, "_")
       : "Buyer";
-    const fileName = `${formData.deedType.replace(/\s+/g, "_")}_${buyerNameClean}_${currentRefNo || "Draft"}.pdf`;
+    const fileName = `${formData.deedType.replace(/\s+/g, "_")}_${buyerNameClean}_${isViewOnly ? "Preview" : currentRefNo || "Draft"}.pdf`;
 
     let iframe: HTMLIFrameElement | null = null;
     try {
@@ -587,6 +608,46 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
     return Math.floor(Math.random() * 900) + 100;
   };
 
+  // Naya ref no. banate waqt check karta hai ki wo pehle se DB me na ho (random fallback / non-atomic RPC se same ref ban sakta tha)
+  const generateUniqueRefNo = async (): Promise<string> => {
+    const firstName = userFullName
+      ? userFullName.trim().split(" ")[0].replace(/[^a-zA-Z]/g, "")
+      : "Client";
+    let seq = await fetchNextSequenceNumber();
+    for (let i = 0; i < 10; i++) {
+      const candidate = generateReferenceNumber(firstName, seq);
+      const { data } = await supabase
+        .from("service_records")
+        .select("ref_no")
+        .eq("ref_no", candidate)
+        .limit(1);
+      if (!data || data.length === 0) return candidate;
+      seq = Number(seq) + 1;
+    }
+    return generateReferenceNumber(firstName, Date.now() % 100000);
+  };
+
+  // Same ref_no ki row ho to UPDATE, warna INSERT — is tarah ek ref no. ki 2 rows kabhi nahi banengi
+  const saveByRefNo = async (table: "service_records" | "mis_records", refNo: string, row: any) => {
+    const { data: existing, error: selErr } = await supabase
+      .from(table)
+      .select("ref_no")
+      .eq("ref_no", refNo)
+      .limit(1);
+
+    if (!selErr && existing && existing.length > 0) {
+      // Update me ownership/identity wali fields nahi badalte
+      const { ref_no, user_id, case_type, status, payment_status, platform_payment_status,
+        razorpay_order_id, razorpay_payment_id, ...updatable } = row;
+      const { error } = await supabase.from(table).update(updatable).eq("ref_no", refNo);
+      if (error) console.error(`❌ ${table} update failed for ${refNo}:`, error);
+      return;
+    }
+
+    const { error } = await supabase.from(table).insert([row]);
+    if (error) console.error(`❌ ${table} insert failed for ${refNo}:`, error);
+  };
+
   const fetchDynamicFee = async (clientName: string, repName: string) => {
     if (!clientName) return 0;
 
@@ -611,6 +672,21 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
 
   const handleGenerateDraft = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // Double-click / dobara submit ko rokne ke liye synchronous lock
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+
+    // Admin "View only" button: sirf draft dikhao/print karo — DB me koi entry (service_records / mis_records) nahi
+    const submitter = (e.nativeEvent as SubmitEvent | undefined)?.submitter as HTMLButtonElement | null | undefined;
+    if (submitter?.value === "view" && userRole === "admin") {
+      const previewRef = savedRefNoRef.current || (formData as any).refNo || (formData as any).ref_no || "";
+      setIsViewOnly(true);
+      setGeneratedDocHtml(buildPrintableHtml(previewRef || "PREVIEW", formData));
+      finishGenerating();
+      return;
+    }
+    setIsViewOnly(false);
     setIsGenerating(true);
 
     try {
@@ -653,7 +729,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         // A draft reopened from the dashboard carries its ref_no. Update that record in place,
         // even if the admin/user edited names or address, so no duplicate entry is created.
         const reopenRefNo: string =
-          currentRefNo || (formData as any).refNo || (formData as any).ref_no || "";
+          savedRefNoRef.current || currentRefNo || (formData as any).refNo || (formData as any).ref_no || "";
 
         let refNoRecord: any = null;
         if (reopenRefNo) {
@@ -743,28 +819,30 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 })
                 .eq('ref_no', matchedRecord.ref_no);
 
-              await supabase
-                .from('mis_records')
-                .update({
-                  customer_name: formData.buyers?.[0]?.name || "Customer",
-                  client_name: formData.clientName || "Valued Client",
-                  representative: formData.representativeName || "Self",
-                  fee_standard: userServiceFeeAmount,
-                  property_address: formData.propertyAddress,
-                  plot_area: parsedPlotArea,
-                  property_type: formData.propertyType || 'HOUSE',
-                })
-                .eq('ref_no', matchedRecord.ref_no);
+              // Same ref_no me update (agar MIS row nahi mili to hi insert) — naya ref no. / nayi line nahi banti
+              await saveByRefNo('mis_records', matchedRecord.ref_no, {
+                ref_no: matchedRecord.ref_no,
+                user_id: matchedRecord.user_id,
+                customer_name: formData.buyers?.[0]?.name || "Customer",
+                client_name: formData.clientName || "Valued Client",
+                representative: formData.representativeName || "Self",
+                case_type: 'DEED_DRAFT',
+                fee_standard: userServiceFeeAmount,
+                status: 'PENDING',
+                property_address: formData.propertyAddress,
+                plot_area: parsedPlotArea,
+                property_type: formData.propertyType || 'HOUSE',
+              });
 
               console.log(`✅ Updated record for ref ${matchedRecord.ref_no}`);
             } catch (err) {
               console.error("❌ Failed to update existing record:", err);
             }
 
-            setCurrentRefNo(matchedRecord.ref_no);
+            applyRefNo(matchedRecord.ref_no);
             const printableHtml = buildPrintableHtml(matchedRecord.ref_no, formData);
             setGeneratedDocHtml(printableHtml);
-            setIsGenerating(false);
+            finishGenerating();
             return;
           }
         }
@@ -773,12 +851,8 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       /* ============ STEP 2: ADMIN BYPASS FLOW ============ */
       if (userRole === 'admin') {
         try {
-          const nextSeq = await fetchNextSequenceNumber();
-          const userFirstName = userFullName 
-            ? userFullName.trim().split(" ")[0].replace(/[^a-zA-Z]/g, "") 
-            : "Client";
-          const adminRefNo = generateReferenceNumber(userFirstName, nextSeq);
-          setCurrentRefNo(adminRefNo);
+          const adminRefNo = await generateUniqueRefNo();
+          applyRefNo(adminRefNo);
 
           const adminFormDataWithRef = { ...formData, refNo: adminRefNo };
           const adminPrintableHtml = buildPrintableHtml(adminRefNo, formData);
@@ -787,7 +861,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           if (user) {
             const parsedPlotArea = getEffectivePlotArea(formData);
 
-            await supabase.from('service_records').insert([
+            await saveByRefNo('service_records', adminRefNo,
               {
                 ref_no: adminRefNo,
                 user_id: user.id,
@@ -816,9 +890,9 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 boundary_south: formData.boundarySouth,
                 form_snapshot: adminFormDataWithRef,
               }
-            ]);
+            );
 
-            await supabase.from('mis_records').insert([
+            await saveByRefNo('mis_records', adminRefNo,
               {
                 ref_no: adminRefNo,
                 user_id: user.id,
@@ -832,13 +906,13 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 plot_area: parsedPlotArea,
                 property_type: formData.propertyType || 'HOUSE',
               }
-            ]);
+            );
           }
         } catch (dbErr) {
           console.error("Database error during admin draft save:", dbErr);
         }
 
-        setIsGenerating(false);
+        finishGenerating();
         return;
       }
 
@@ -846,7 +920,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       const res = await loadRazorpayScript();
       if (!res) {
         alert("Razorpay SDK failed to load. Please check your internet connection.");
-        setIsGenerating(false);
+        finishGenerating();
         return;
       }
 
@@ -871,14 +945,10 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           try {
             localStorage.removeItem("deedDraftFormBackup");
 
-            const nextSeq = await fetchNextSequenceNumber();
-            const userFirstName = userFullName 
-              ? userFullName.trim().split(" ")[0].replace(/[^a-zA-Z]/g, "") 
-              : "Client";
-            const newUniqueRefNo = generateReferenceNumber(userFirstName, nextSeq);
+            const newUniqueRefNo = await generateUniqueRefNo();
             const newFormDataWithRef = { ...formData, refNo: newUniqueRefNo };
 
-            setCurrentRefNo(newUniqueRefNo);
+            applyRefNo(newUniqueRefNo);
 
             const newPrintableHtml = buildPrintableHtml(newUniqueRefNo, formData);
             setGeneratedDocHtml(newPrintableHtml);
@@ -890,7 +960,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             if (currentUser) {
               const parsedPlotArea = getEffectivePlotArea(formData);
 
-              await supabase.from('service_records').insert([
+              await saveByRefNo('service_records', newUniqueRefNo,
                 {
                   ref_no: newUniqueRefNo,
                   user_id: currentUser.id,
@@ -919,9 +989,9 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                   boundary_south: formData.boundarySouth,
                   form_snapshot: newFormDataWithRef,
                 }
-              ]);
+              );
 
-              await supabase.from('mis_records').insert([
+              await saveByRefNo('mis_records', newUniqueRefNo,
                 {
                   ref_no: newUniqueRefNo,
                   user_id: currentUser.id,
@@ -935,7 +1005,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                   plot_area: parsedPlotArea,
                   property_type: formData.propertyType || 'HOUSE',
                 }
-              ]);
+              );
 
               console.log(`✅ Payment success! Ref: ${newUniqueRefNo}`);
             }
@@ -944,13 +1014,13 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
           }
           
-          setIsGenerating(false);
+          finishGenerating();
         },
 
         modal: {
           ondismiss: function () {
             console.log("❌ Payment cancelled by user");
-            setIsGenerating(false);
+            finishGenerating();
             alert("❌ Payment cancel kar diya gaya.\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.");
           }
         },
@@ -970,14 +1040,14 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       
       paymentObject.on('payment.failed', function (response: any) {
         console.error("❌ Payment failed:", response.error);
-        setIsGenerating(false);
+        finishGenerating();
         alert(`❌ Payment failed: ${response.error.description || 'Unknown error'}\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.`);
       });
 
     } catch (err) {
       console.error("Draft generation error:", err);
       alert("Error processing payment or generating draft.");
-      setIsGenerating(false);
+      finishGenerating();
     }
   };
 
@@ -1075,8 +1145,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             
             <div className="bg-blue-900 text-white px-6 py-4 flex flex-wrap justify-between items-center gap-4">
               <div>
-                <h2 className="text-lg font-bold">Draft Available</h2>
-                <p className="text-xs text-blue-200">Ref No: {currentRefNo}</p>
+                <h2 className="text-lg font-bold">{isViewOnly ? "Draft Preview (View Only)" : "Draft Available"}</h2>
+                <p className="text-xs text-blue-200">
+                  {isViewOnly
+                    ? "Admin preview — koi record / MIS entry save nahi hui"
+                    : `Ref No: ${currentRefNo}`}
+                </p>
               </div>
               <div className="flex items-center gap-3">
                 <button
@@ -1105,6 +1179,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                   type="button"
                   onClick={() => {
                     setGeneratedDocHtml(null);
+                    setIsViewOnly(false);
                   }}
                   className="bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-lg font-bold text-sm transition cursor-pointer"
                 >

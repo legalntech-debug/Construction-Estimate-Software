@@ -1,4 +1,5 @@
 import { PlotDimensions, PlotShape, Polygon, PlotGeometry } from "./planningTypes";
+import { lShapeFromDims, completeQuadSides, quadFromDims, polygonArea } from "./plotShapeFit";
 
 export function calculatePlotArea(dimensions: PlotDimensions, shape: PlotShape | "IRREGULAR"): number {
   const A = Number(dimensions.A) || 0;
@@ -12,6 +13,17 @@ export function calculatePlotArea(dimensions: PlotDimensions, shape: PlotShape |
     return Number((A * C).toFixed(2));
   }
   
+  // v33: irregular / trapezoid -> chaaro sides (3 di ho to 4th auto) se polygon ka ASLI area (average formula nahi)
+  if (shape === "TRAPEZOIDAL" || shape === "IRREGULAR") {
+    try {
+      const q = completeQuadSides(A, B, C, D);
+      if (q.A > 0 && q.B > 0 && q.C > 0 && q.D > 0) {
+        const pa = Math.abs(polygonArea(quadFromDims(q.A, q.B, q.C, q.D, "MID", null)));
+        if (pa > 1) return Number(pa.toFixed(2));
+      }
+    } catch (e) { /* purana formula */ }
+  }
+
   if (shape === "TRAPEZOIDAL") {
     const avgWidth = (A + B) / 2;
     const avgDepth = (C + D) / 2;
@@ -27,6 +39,11 @@ export function calculatePlotArea(dimensions: PlotDimensions, shape: PlotShape |
   }
 
   if (shape.includes("L-SHAPE")) {
+    // v33: L-SHAPE - 6-vertex polygon ka asli area (A x D - notch)
+    try {
+      const lg = lShapeFromDims({ A, B, C, D, E, F }, String(shape));
+      if (lg && lg.area > 1) return Number(lg.area.toFixed(2));
+    } catch (e) { /* purana formula */ }
     const totalRect = A * C;
     const cutArea = E * F;
     if (shape.includes("TYPE 1") || shape.includes("TYPE 2") || shape.includes("TYPE 3") || shape.includes("TYPE 4")) {

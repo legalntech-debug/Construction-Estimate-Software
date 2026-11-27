@@ -75,6 +75,57 @@ export function lShapeFromDims(dims: { A?: any; B?: any; C?: any; D?: any; E?: a
   return { poly, W: A, H: D, area: Math.abs(polygonArea(poly)), notchW: nw, notchH: nh };
 }
 
+function ptInPoly(poly: Pt[], x: number, y: number): boolean {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    if ((poly[i].y > y) !== (poly[j].y > y) && x < ((poly[j].x - poly[i].x) * (y - poly[i].y)) / (poly[j].y - poly[i].y) + poly[i].x) c = !c;
+  }
+  return c;
+}
+function distToPoly(poly: Pt[], x: number, y: number): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2));
+    best = Math.min(best, Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy)));
+  }
+  return best;
+}
+
+/**
+ * v33: floor ke liye APNA L-shape (plot L ke andar): lg = lShapeFromDims(...) (floor ki dimensions), base = plot ka fit.
+ * Plot ke bounding box me kuch jagahon par (neeche / upar / beech; left / right / beech) rakh kar dekhta hai ki poora L plot polygon ke
+ * andar aata hai ya nahi; jo pehla fit ho wahi. Nahi aaye to null.
+ */
+export function makeLFloorFit(base: PlotShapeFit, lg: { poly: Pt[]; W: number; H: number }): PlotShapeFit | null {
+  const fit0 = buildPlotShapeFit({
+    dims: { A: lg.W, B: lg.W, C: lg.H, D: lg.H }, shape: 'L-SHAPE', vertices: lg.poly,
+    setbacks: { front: 0, rear: 0, left: 0, right: 0 }, wall: base.wall, roadBottom: true,
+  } as any);
+  if (!fit0) return null;
+  const xs = base.outer.map((p) => p.x), ys = base.outer.map((p) => p.y);
+  const bx0 = Math.min(...xs), bx1 = Math.max(...xs), by0 = Math.min(...ys), by1 = Math.max(...ys);
+  const Wf = fit0.width, Hf = fit0.length;
+  if (Wf > bx1 - bx0 + 0.05 || Hf > by1 - by0 + 0.05) return null;
+  const oxs = [bx1 - Wf, bx0, (bx0 + bx1 - Wf) / 2], oys = [by1 - Hf, by0, (by0 + by1 - Hf) / 2];
+  const fits = (ox: number, oy: number) => {
+    const poly = fit0.outer.map((p) => ({ x: p.x + ox, y: p.y + oy }));
+    for (let x = bx0 - 0.0; x <= bx1; x += 1) for (let y = by0; y <= by1; y += 1) {
+      if (!ptInPoly(poly, x + 0.5, y + 0.5)) continue;
+      if (!ptInPoly(base.outer, x + 0.5, y + 0.5) && distToPoly(base.outer, x + 0.5, y + 0.5) > 0.05) return false;
+    }
+    return true;
+  };
+  for (const oy of oys) for (const ox of oxs) {
+    if (fits(ox, oy)) {
+      const sh = (q: Pt) => ({ x: Number((q.x + ox).toFixed(3)), y: Number((q.y + oy).toFixed(3)) });
+      return { ...fit0, outer: fit0.outer.map(sh), inner: fit0.inner.map(sh), core: { x: fit0.core.x + ox, y: fit0.core.y + oy, w: fit0.core.w, h: fit0.core.h } };
+    }
+  }
+  return null;
+}
+
 /**
  * v26: irregular plot par user ka SPECIFIC area -> rectangular (outer) dims. Core (plot ke andar ka max rectangle) ke
  * aspect ke hisaab se; core se bada nahi jaata. cw/ch = core ka OUTER size (core + 2 wall).

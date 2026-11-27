@@ -372,9 +372,10 @@ const getLocalizedFloorName = (fName: string, lang: string = "HINDI") => {
   const parentDocHtml = buildParentDocHtml();
 
   const considerationText = (formData.considerationAmount || "").toString().trim().toUpperCase();
-  const considerationIntroHtml = considerationText
-    ? `<p>यह कि उक्त संपत्ति का कुल विक्रय प्रतिफल रुपये <b>${considerationText}/-</b> तय हुआ है, जिसके भुगतान का विवरण निम्नानुसार है :</p>`
-    : "";
+  // Amount optional hai: user ne nahi dala to khali (dotted) jagah chhodte hain taaki baad me edit karke bhar sake.
+  const considerationBlank = "..............................................";
+  const considerationDisplay = considerationText ? `<b>${considerationText}</b>` : considerationBlank;
+  const considerationIntroHtml = `<p>यह कि उक्त संपत्ति का कुल विक्रय प्रतिफल रुपये ${considerationDisplay}/- तय हुआ है, जिसके भुगतान का विवरण निम्नानुसार है :</p>`;
 
   // डीड प्रकार के आधार पर परिचय और एक्शन टेक्स्ट तय करना
   let deedContextTitle = "विक्रय निष्पादित कर देने वाले";
@@ -425,7 +426,7 @@ const getLocalizedFloorName = (fName: string, lang: string = "HINDI") => {
 
         <p><b>1.</b> यह कि उपरोक्त वर्णन व चतुःसीमा के <b>${propertyNounHindi}</b> को इस लेख में आगे सुविधा के लिये "उक्त संपत्ति" शब्द से संबोधित किया गया हैं।</p>
         
-        <p><b>2.</b> यह कि, उक्त चरण 1 में वर्णित उक्त प्रकोष्ठ को विक्रेता / प्रथमपक्ष ने द्वितीयपक्ष/क्रेता को क्रय करने का अनुबंध राशि रूपये <b>${formData.considerationAmount || "0"}</b>/- (अक्षरी मात्र) में क्रय करना तय किया होकर सदर अनुबंध पेटे बयाना ${formData.advanceAmount || "........"} /- (अक्षरी मात्र) नगद विक्रेतापक्ष को अदा कर दिये है तथा शेष रूपये ${formData.balanceAmount || "........"} /- (अक्षरी मात्र) आज अनुबंध दिनांक से 3 माह की अवधि में क्रेता विभिन्न / लोन माध्यम से विक्रेता को अदा करेंगे।</p>
+        <p><b>2.</b> यह कि, उक्त चरण 1 में वर्णित उक्त प्रकोष्ठ को विक्रेता / प्रथमपक्ष ने द्वितीयपक्ष/क्रेता को क्रय करने का अनुबंध राशि रूपये ${considerationDisplay}/- (अक्षरी मात्र) में क्रय करना तय किया होकर सदर अनुबंध पेटे बयाना ${formData.advanceAmount || "........"} /- (अक्षरी मात्र) नगद विक्रेतापक्ष को अदा कर दिये है तथा शेष रूपये ${formData.balanceAmount || "........"} /- (अक्षरी मात्र) आज अनुबंध दिनांक से 3 माह की अवधि में क्रेता विभिन्न / लोन माध्यम से विक्रेता को अदा करेंगे।</p>
         
         ${installmentsHtml}
 

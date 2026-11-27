@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { AlertCircle, Mail, MessageSquare } from 'lucide-react';
@@ -40,12 +40,101 @@ interface MISRecord {
   // ✅ NEW: service_records ke fee columns
   user_payment?: number;
   user_service_fee?: number;
+  // ✅ NEW
+  uid?: string;                       // `${source_table}:${id}` — dono tables ki id takrane par bhi unique
+  raw_status?: string;                // DB me jo status tha (reopen logic ke liye)
+  twin?: { table: 'mis_records' | 'service_records'; id: string }; // same ref_no ki doosri table wali row
 }
+
+type EffStatus = 'PENDING' | 'RECEIVED' | 'WAIVED';
+
+// ✅ FIX (status filter): DB me status NULL/blank/FINALIZED ho to dropdown "PENDING" dikhata tha,
+// par filter/metrics usse Pending nahi maante the. Ab ek hi rule har jagah: RECEIVED / WAIVED ke alawa sab = PENDING.
+const getEffectiveStatus = (s?: string | null): EffStatus => {
+  const v = String(s || '').trim().toUpperCase();
+  if (v === 'RECEIVED') return 'RECEIVED';
+  if (v === 'WAIVED') return 'WAIVED';
+  return 'PENDING';
+};
+
+const PAGE_SIZE = 80;           // ek baar me itni rows render hoti hain, scroll karne par aur aati hain
+const DB_PAGE = 1000;           // Supabase ek request me max 1000 rows deta hai
+
+// service_records me form_snapshot (bhari JSON) hota hai — MIS ko uski zaroorat nahi, isliye sirf zaroori columns mangwate hain
+const SERVICE_WANTED_COLS = [
+  'id', 'ref_no', 'user_id', 'created_at', 'created_date', 'case_type', 'customer_name', 'client_name',
+  'representative', 'user_payment', 'user_service_fee', 'fee_standard', 'fee', 'status', 'property_type',
+  'property_address', 'plot_area', 'mobile_no', 'email_id', 'remark',
+];
+const SERVICE_COLS_CACHE_KEY = 'mis_service_cols_v1';
+let serviceSelectMemo: string | null = null;
+
+async function getServiceSelect(): Promise<string> {
+  if (serviceSelectMemo) return serviceSelectMemo;
+  try {
+    const cached = localStorage.getItem(SERVICE_COLS_CACHE_KEY);
+    if (cached) return (serviceSelectMemo = cached);
+  } catch {}
+  try {
+    const { data, error } = await supabase.from('service_records').select('*').limit(1);
+    if (error || !data || data.length === 0) return '*';
+    const keys = Object.keys(data[0] as any);
+    const cols = SERVICE_WANTED_COLS.filter(c => keys.includes(c));
+    if (!cols.includes('id') || !cols.includes('ref_no')) return '*';
+    let sel = cols.join(',');
+    // Buyer ka naam seedha JSON se (poora form_snapshot download kiye bina)
+    if (keys.includes('form_snapshot')) sel += ',snap_buyer_name:form_snapshot->buyers->0->>name';
+    serviceSelectMemo = sel;
+    try { localStorage.setItem(SERVICE_COLS_CACHE_KEY, sel); } catch {}
+    return sel;
+  } catch {
+    return '*';
+  }
+}
+
+function clearServiceSelectCache() {
+  serviceSelectMemo = null;
+  try { localStorage.removeItem(SERVICE_COLS_CACHE_KEY); } catch {}
+}
+
+// 1000 se zyada rows hon to bhi sab aayen (pehle silently 1000 pe ruk jata tha)
+async function fetchAllRows(table: 'mis_records' | 'service_records', select: string, ownerId: string | null): Promise<any[]> {
+  const out: any[] = [];
+  let from = 0;
+  for (;;) {
+    let q: any = supabase.from(table).select(select).order('id', { ascending: true }).range(from, from + DB_PAGE - 1);
+    if (ownerId) q = q.eq('user_id', ownerId);
+    const { data, error } = await q;
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < DB_PAGE) break;
+    from += DB_PAGE;
+  }
+  return out;
+}
+
+// Row ko 2 line me hi dikhao (overlap nahi), poora text hover (title) par milta hai
+const clampStyle: React.CSSProperties = {
+  display: '-webkit-box',
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: 'vertical',
+  overflow: 'hidden',
+  overflowWrap: 'anywhere',
+  lineHeight: 1.25,
+  whiteSpace: 'normal',
+};
 
 export default function MISPage() {
   const router = useRouter();
   const [records, setRecords] = useState<MISRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);   // cache dikh raha hai, background me fresh data aa raha hai
+  const [busy, setBusy] = useState(false);               // broadcast ke dauran (table blank nahi hota)
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  // Page ko screen ki height me fit karne ke liye (table ke andar scroll)
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [fitHeight, setFitHeight] = useState<number | undefined>(undefined);
 
   // Filter States
   const [filterRefNo, setFilterRefNo] = useState('');
@@ -64,105 +153,183 @@ export default function MISPage() {
   const [userPlanType, setUserPlanType] = useState<string>('BASIC PLAN');
   const [userRole, setUserRole] = useState<string>('user');
 
+  // ========== Fit to screen ==========
+  useLayoutEffect(() => {
+    const calc = () => {
+      const el = rootRef.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top;
+      setFitHeight(Math.max(420, Math.floor(window.innerHeight - top - 16)));
+    };
+    calc();
+    const t = setTimeout(calc, 300); // layout settle hone ke baad ek baar aur
+    window.addEventListener('resize', calc);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', calc);
+    };
+  }, []);
+
   // ========== Data Fetching ==========
+  // Speed: (1) pichhla data cache se turant dikhao, (2) profile + columns parallel, (3) dono tables parallel,
+  // (4) service_records se bhari form_snapshot download nahi hota, (5) same ref_no ki 2 rows ko 1 karke dikhate hain
   useEffect(() => {
-    const fetchUserWalletAndData = async () => {
+    let alive = true;
+
+    const buildRecords = (misData: any[], serviceData: any[]): MISRecord[] => {
+      // 3. Estimate / MIS records
+      const estimates: any[] = (misData || []).map((item: any) => ({
+        ...item,
+        uid: `mis_records:${item.id}`,
+        source_table: 'mis_records' as const,
+        record_category: 'ESTIMATE' as const,
+        created_date: item.created_date || item.created_at,
+        case_type: item.case_type || 'Estimate Case',
+        fee_standard: item.fee_standard ?? item.fee ?? 0,
+        raw_status: item.status,
+        status: getEffectiveStatus(item.status),
+        mobile_no: item.mobile_no || '',
+        email_id: item.email_id || '',
+      }));
+
+      // ✅ FIX (double entry): deed draft ki ek hi ref_no mis_records AUR service_records, dono me hoti hai.
+      // Pehle dono table jod diye jaate the, isliye ek draft 2 line me dikhta tha. Ab ref_no same ho to mis_records wali
+      // row hi dikhate hain (usi me status hota hai) aur doosri ko `twin` ke roop me jod dete hain.
+      const misByRef = new Map<string, any>();
+      estimates.forEach((r) => {
+        const k = String(r.ref_no || '').trim().toUpperCase();
+        if (k) misByRef.set(k, r);
+      });
+
+      const services: any[] = [];
+      (serviceData || []).forEach((item: any) => {
+        let extractedBuyerName = item.customer_name || item.snap_buyer_name;
+        if (!extractedBuyerName && item.form_snapshot) {
+          try {
+            const snapshot = typeof item.form_snapshot === 'string' ? JSON.parse(item.form_snapshot) : item.form_snapshot;
+            if (snapshot?.buyers && Array.isArray(snapshot.buyers) && snapshot.buyers.length > 0) {
+              extractedBuyerName = snapshot.buyers[0]?.name;
+            }
+          } catch (e) {
+            console.error('Error parsing form_snapshot for buyer name', e);
+          }
+        }
+
+        const fee = item.user_payment ?? item.user_service_fee ?? item.fee_standard ?? item.fee ?? 0;
+        const createdDate = item.created_date || item.created_at;
+
+        const key = String(item.ref_no || '').trim().toUpperCase();
+        const twin = key ? misByRef.get(key) : undefined;
+        if (twin) {
+          twin.twin = { table: 'service_records', id: item.id };
+          if (!twin.fee_standard && fee) twin.fee_standard = fee;
+          if (!twin.created_date && createdDate) twin.created_date = createdDate;
+          return; // duplicate line nahi banani
+        }
+
+        services.push({
+          ...item,
+          uid: `service_records:${item.id}`,
+          customer_name: extractedBuyerName || item.buyer_name || item.buyer || item.client_name || 'N/A',
+          source_table: 'service_records' as const,
+          record_category: 'SERVICE' as const,
+          created_date: createdDate || new Date().toISOString(),
+          case_type: item.case_type || 'DEED_DRAFT',
+          fee_standard: fee,
+          raw_status: item.status,
+          status: getEffectiveStatus(item.status),
+          mobile_no: item.mobile_no || '',
+          email_id: item.email_id || '',
+        });
+      });
+
+      const combined = [...estimates, ...services];
+      combined.sort((x, y) => new Date(y.created_date).getTime() - new Date(x.created_date).getTime());
+      return combined as MISRecord[];
+    };
+
+    const load = async () => {
       try {
-        setLoading(true);
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) { setLoading(false); return; }
+        // getSession() local hai (network call nahi) — getUser() se kaafi tez
+        const { data: { session } } = await supabase.auth.getSession();
+        const user = session?.user;
+        if (!user) { if (alive) setLoading(false); return; }
 
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('wallet_balance, role, plan_type')
-          .eq('id', user.id)
-          .single();
+        const cacheKey = `mis_cache_v2_${user.id}`;
 
-        if (profile) {
+        // 1. Cache se turant dikhao
+        try {
+          const raw = sessionStorage.getItem(cacheKey);
+          if (raw) {
+            const cached = JSON.parse(raw);
+            if (alive && Array.isArray(cached?.records) && cached.records.length > 0) {
+              setRecords(cached.records);
+              setLoading(false);
+              if (cached.profile) {
+                setWalletBalance(cached.profile.wallet_balance || 0);
+                setUserPlanType(cached.profile.plan_type || 'BASIC PLAN');
+                setUserRole(cached.profile.role || 'user');
+              }
+            }
+          }
+        } catch {}
+
+        if (alive) setRefreshing(true);
+
+        // 2. Profile + service columns parallel
+        const [profileRes, serviceSelect] = await Promise.all([
+          supabase.from('profiles').select('wallet_balance, role, plan_type').eq('id', user.id).single(),
+          getServiceSelect(),
+        ]);
+        const profile: any = profileRes.data;
+        if (profile && alive) {
           setWalletBalance(profile.wallet_balance || 0);
           setUserPlanType(profile.plan_type || 'BASIC PLAN');
           setUserRole(profile.role || 'user');
         }
-
         const isAdmin = profile?.role === 'admin';
+        const ownerId = isAdmin ? null : user.id;
 
-        // 1. Fetch Estimate Data from 'mis_records'
-        let misQuery = supabase.from('mis_records').select('*');
-        if (!isAdmin) {
-          misQuery = misQuery.eq('user_id', user.id);
-        }
-        const { data: misData, error: misError } = await misQuery;
-        if (misError) throw misError;
-
-        // 2. Fetch Service/Deed Data from 'service_records'
-        let serviceQuery = supabase.from('service_records').select('*');
-        if (!isAdmin) {
-          serviceQuery = serviceQuery.eq('user_id', user.id);
-        }
-        const { data: serviceData, error: serviceError } = await serviceQuery;
-        if (serviceError) throw serviceError;
-
-        // 3. Format Estimate Records (`mis_records`)
-        const formattedEstimates = (misData || []).map((item: any) => ({
-          ...item,
-          source_table: 'mis_records' as const,
-          record_category: 'ESTIMATE' as const,
-          case_type: item.case_type || 'Estimate Case',
-          fee_standard: item.fee_standard ?? item.fee ?? 0,
-          mobile_no: item.mobile_no || "",
-          email_id: item.email_id || ""
-        }));
-
-        // 4. Format Service Records (`service_records`)
-        const formattedServices = (serviceData || []).map((item: any) => {
-          let extractedBuyerName = item.customer_name;
-          if (!extractedBuyerName && item.form_snapshot) {
-            try {
-              const snapshot = typeof item.form_snapshot === 'string'
-                ? JSON.parse(item.form_snapshot)
-                : item.form_snapshot;
-
-              if (snapshot?.buyers && Array.isArray(snapshot.buyers) && snapshot.buyers.length > 0) {
-                extractedBuyerName = snapshot.buyers[0]?.name;
-              }
-            } catch (e) {
-              console.error("Error parsing form_snapshot for buyer name", e);
+        // 3. Dono tables parallel
+        const fetchService = async () => {
+          try {
+            return await fetchAllRows('service_records', serviceSelect, ownerId);
+          } catch (e) {
+            if (serviceSelect !== '*') {
+              clearServiceSelectCache();
+              return await fetchAllRows('service_records', '*', ownerId);
             }
+            throw e;
           }
+        };
+        const [misData, serviceData] = await Promise.all([
+          fetchAllRows('mis_records', '*', ownerId),
+          fetchService(),
+        ]);
 
-          return {
-            ...item,
-            customer_name: extractedBuyerName || item.buyer_name || item.buyer || item.client_name || "N/A",
-            source_table: 'service_records' as const,
-            record_category: 'SERVICE' as const,
-            created_date: item.created_date || item.created_at || new Date().toISOString(),
-            case_type: item.case_type || 'DEED_DRAFT',
-            // ✅ FIX: user_payment ko sabse pehle priority
-            fee_standard:
-              item.user_payment ??
-              item.user_service_fee ??
-              item.fee_standard ??
-              item.fee ??
-              0,
-            mobile_no: item.mobile_no || "",
-            email_id: item.email_id || ""
-          };
-        });
+        if (!alive) return;
+        const combined = buildRecords(misData, serviceData);
+        setRecords(combined);
 
-        // 5. Combine + Sort
-        const combinedRecords = [...formattedEstimates, ...formattedServices];
-        combinedRecords.sort((a, b) =>
-          new Date(b.created_date).getTime() - new Date(a.created_date).getTime()
-        );
-
-        setRecords(combinedRecords as MISRecord[]);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({
+            records: combined,
+            profile: profile ? { wallet_balance: profile.wallet_balance, plan_type: profile.plan_type, role: profile.role } : null,
+            ts: Date.now(),
+          }));
+        } catch {}
       } catch (err) {
         console.error(err);
       } finally {
-        setLoading(false);
+        if (alive) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     };
-    fetchUserWalletAndData();
+
+    load();
+    return () => { alive = false; };
   }, []);
 
   // ========== Create Entry ==========
@@ -202,18 +369,33 @@ export default function MISPage() {
         filterCaseType === 'ALL' ||
         normalizeCaseType(rec.case_type || "") === normalizeCaseType(filterCaseType);
 
+      // ✅ FIX: blank/NULL status wali rows ko bhi Pending filter me lo (dropdown me wo PENDING hi dikhti hain)
       const matchStatus =
         filterStatus === 'ALL' ||
-        (rec.status || "").toUpperCase() === filterStatus.toUpperCase();
+        getEffectiveStatus(rec.status) === filterStatus.toUpperCase();
 
       return matchRef && matchDate && matchClient && matchRep && matchCase && matchStatus;
     });
   }, [records, filterRefNo, filterDate, filterClient, filterRepresentative, filterCaseType, filterStatus]);
 
+  // Sirf screen ke hisse ki rows render hoti hain (bade data par page tez rehta hai)
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [filterRefNo, filterDate, filterClient, filterRepresentative, filterCaseType, filterStatus]);
+
+  const visibleRecords = useMemo(() => filteredRecords.slice(0, visibleCount), [filteredRecords, visibleCount]);
+
+  const handleBodyScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 300) {
+      setVisibleCount((c) => (c < filteredRecords.length ? c + PAGE_SIZE : c));
+    }
+  };
+
   // ========== Metrics ==========
   const metrics = useMemo(() => {
     return filteredRecords.reduce((acc, curr) => {
-      const currentStatus = (curr.status || "").toUpperCase();
+      const currentStatus = getEffectiveStatus(curr.status);
       const fee = (curr.fee_standard || 0);
 
       acc.total += fee;
@@ -227,7 +409,7 @@ export default function MISPage() {
   }, [filteredRecords]);
 
   // ========== Update Status ==========
-  const updateStatus = async (id: string, newStatus: string) => {
+  const updateStatus = async (uid: string, newStatus: string) => {
     try {
       setActiveMenuId(null);
 
@@ -244,13 +426,14 @@ export default function MISPage() {
         if (!verifyWaived) return;
       }
 
-      const targetRecord = records.find(r => String(r.id) === String(id));
-      const targetTable = targetRecord?.source_table || 'mis_records';
+      const targetRecord = records.find(r => r.uid === uid);
+      if (!targetRecord) return;
+      const targetTable = targetRecord.source_table || 'mis_records';
 
       const { data, error } = await supabase
         .from(targetTable)
         .update({ status: exactUppercaseStatus })
-        .eq('id', id)
+        .eq('id', targetRecord.id)
         .select();
 
       if (error) throw error;
@@ -262,7 +445,7 @@ export default function MISPage() {
 
       setRecords(prev =>
         prev.map(r =>
-          String(r.id) === String(id) ? { ...r, status: exactUppercaseStatus as any } : r
+          r.uid === uid ? { ...r, status: exactUppercaseStatus as any, raw_status: exactUppercaseStatus } : r
         )
       );
     } catch (error: any) {
@@ -282,7 +465,7 @@ export default function MISPage() {
         }
       }
 
-      const currentStatus = (record.status || "").trim().toUpperCase();
+      const currentStatus = String(record.raw_status ?? record.status ?? "").trim().toUpperCase();
       const isPaidAlready = currentStatus === "RECEIVED" || currentStatus === "PAID" || currentStatus === "SUCCESS";
 
       const reopenData = {
@@ -352,17 +535,27 @@ export default function MISPage() {
       }
 
       // ✅ FIX: Dynamic table resolution (mis_records ya service_records)
-      const targetRecord = records.find(r => String(r.id) === String(recordToDelete));
-      const targetTable = targetRecord?.source_table || 'mis_records';
+      const targetRecord = records.find(r => r.uid === recordToDelete);
+      if (!targetRecord) throw new Error("Record not found.");
+      const targetTable = targetRecord.source_table || 'mis_records';
 
       const { error: deleteError } = await supabase
         .from(targetTable)
         .delete()
-        .eq('id', recordToDelete);
+        .eq('id', targetRecord.id);
 
       if (deleteError) throw deleteError;
 
-      setRecords(prev => prev.filter(r => r.id !== recordToDelete));
+      // Same ref_no ki doosri table wali row bhi hatao, warna wo MIS me dobara dikhne lagti hai
+      if (targetRecord.twin) {
+        const { error: twinError } = await supabase
+          .from(targetRecord.twin.table)
+          .delete()
+          .eq('id', targetRecord.twin.id);
+        if (twinError) console.error('Twin record delete failed:', twinError);
+      }
+
+      setRecords(prev => prev.filter(r => r.uid !== recordToDelete));
       setIsAuthModalOpen(false);
       setRecordToDelete(null);
       setConfirmPassword('');
@@ -375,7 +568,7 @@ export default function MISPage() {
   // ========== WhatsApp Broadcast ==========
   const triggerWhatsAppBroadcast = async () => {
     try {
-      setLoading(true);
+      setBusy(true);
 
       const { data: { user } } = await supabase.auth.getUser();
       let loggedInUserName = "Admin / Executive";
@@ -410,7 +603,7 @@ export default function MISPage() {
 
       if (targetRecords.length === 0) {
         alert("⚠️ No pending or finalized cases found based on the current filter/view!");
-        setLoading(false);
+        setBusy(false);
         return;
       }
 
@@ -538,14 +731,14 @@ export default function MISPage() {
     } catch (error: any) {
       alert("An error occurred while generating the broadcast.");
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
   // ========== Email Broadcast ==========
   const triggerEmailBroadcast = async () => {
     try {
-      setLoading(true);
+      setBusy(true);
 
       const { data: { user } } = await supabase.auth.getUser();
       let loggedInUserName = "Admin / Executive";
@@ -583,7 +776,7 @@ export default function MISPage() {
 
       if (targetRecords.length === 0) {
         alert("⚠️ No pending or finalized cases found based on the current filter/view!");
-        setLoading(false);
+        setBusy(false);
         return;
       }
 
@@ -685,7 +878,7 @@ export default function MISPage() {
     } catch (error: any) {
       alert("An error occurred while generating the email broadcast.");
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
@@ -773,23 +966,33 @@ export default function MISPage() {
     URL.revokeObjectURL(url);
   };
 
+
+  const hasMore = visibleRecords.length < filteredRecords.length;
+
   // ========== JSX ==========
   return (
-    <div className="space-y-4 max-w-[1600px] mx-auto p-2 bg-slate-50 min-h-screen">
+    <div
+      ref={rootRef}
+      style={fitHeight ? { height: fitHeight } : undefined}
+      className="flex flex-col gap-3 max-w-[1600px] mx-auto p-2 bg-slate-50 overflow-hidden"
+    >
 
       {/* Header Panel */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white px-5 py-3 rounded border border-slate-200 shadow-xs">
-        <h1 className="text-sm font-black tracking-wider text-slate-800 uppercase">MIS Analytics Engine</h1>
+      <div className="shrink-0 flex flex-col md:flex-row items-center justify-between gap-3 bg-white px-5 py-3 rounded border border-slate-200 shadow-xs">
+        <h1 className="text-sm font-black tracking-wider text-slate-800 uppercase">
+          MIS Analytics Engine
+          {refreshing && <span className="ml-3 text-[10px] font-semibold normal-case text-slate-400">updating…</span>}
+        </h1>
         <div className="flex flex-wrap items-center justify-center gap-2 w-full md:w-auto">
           {(userPlanType === 'PREMIUM PLAN' || userRole === 'admin') && (
             <>
-              <button onClick={triggerWhatsAppBroadcast} disabled={loading} className="bg-green-600 hover:bg-green-700 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
+              <button onClick={triggerWhatsAppBroadcast} disabled={loading || busy} className="bg-green-600 hover:bg-green-700 disabled:opacity-60 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
                 💬 <span className="hidden sm:inline">WHATSAPP</span> BROADCAST
               </button>
-              <button onClick={triggerEmailBroadcast} disabled={loading} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
+              <button onClick={triggerEmailBroadcast} disabled={loading || busy} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
                 ✉️ <span className="hidden sm:inline">EMAIL</span> BROADCAST
               </button>
-              <button onClick={downloadExcel} disabled={loading} className="bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
+              <button onClick={downloadExcel} disabled={loading || busy} className="bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white px-3 py-2 rounded-md font-medium text-xs flex items-center gap-1.5 flex-1 md:flex-initial justify-center">
                 📊 <span className="hidden sm:inline">DOWNLOAD</span> EXCEL
               </button>
             </>
@@ -801,10 +1004,12 @@ export default function MISPage() {
         </div>
       </div>
 
-      <MetricsBar metrics={metrics} />
+      <div className="shrink-0">
+        <MetricsBar metrics={metrics} />
+      </div>
 
-      {/* ========== MOBILE VIEW ========== */}
-      <div className="block md:hidden space-y-3">
+      {/* ========== MOBILE VIEW (apne andar scroll hota hai) ========== */}
+      <div className="md:hidden flex-1 min-h-0 overflow-y-auto space-y-3" onScroll={handleBodyScroll}>
         <div className="bg-white border border-slate-200 rounded-lg p-3 shadow-xs space-y-2">
           <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Quick Filters (Mobile)</div>
 
@@ -859,24 +1064,25 @@ export default function MISPage() {
             <AlertCircle size={16} /><span>No logs match current search fields.</span>
           </div>
         ) : (
-          filteredRecords.map((rec) => {
+          visibleRecords.map((rec) => {
             const cleanName = (rec.customer_name || "").split(/s\/o|d\/o|w\/o/i)[0].replace(/[,.-]+$/, "").trim().toUpperCase();
+            const effStatus = getEffectiveStatus(rec.status);
             return (
-              <div key={rec.id} className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-xs space-y-2.5">
+              <div key={rec.uid} className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-xs space-y-2.5">
                 <div className="flex items-center justify-between text-[11px] border-b border-slate-100 pb-2">
-                  <span className="font-mono font-bold text-blue-700">{rec.ref_no}</span>
-                  <span className="text-slate-500">{rec.created_date ? new Date(rec.created_date).toLocaleDateString('en-GB') : "-"}</span>
+                  <span className="font-mono font-bold text-blue-700 break-all">{rec.ref_no}</span>
+                  <span className="text-slate-500 shrink-0 ml-2">{rec.created_date ? new Date(rec.created_date).toLocaleDateString('en-GB') : "-"}</span>
                 </div>
 
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-slate-900 uppercase">{cleanName}</span>
-                    <span className="text-xs font-black text-slate-900">₹{(rec.fee_standard || 0).toLocaleString('en-IN')}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-slate-900 uppercase break-words min-w-0">{cleanName}</span>
+                    <span className="text-xs font-black text-slate-900 shrink-0">₹{(rec.fee_standard || 0).toLocaleString('en-IN')}</span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 font-medium">
-                    <div><span className="text-slate-400">Client:</span> {rec.client_name ? rec.client_name.toUpperCase() : "N/A"}</div>
-                    <div><span className="text-slate-400">Rep:</span> {rec.representative ? rec.representative.toUpperCase() : "N/A"}</div>
+                    <div className="break-words"><span className="text-slate-400">Client:</span> {rec.client_name ? rec.client_name.toUpperCase() : "N/A"}</div>
+                    <div className="break-words"><span className="text-slate-400">Rep:</span> {rec.representative ? rec.representative.toUpperCase() : "N/A"}</div>
                   </div>
 
                   <div className="text-[11px] text-slate-500 font-medium">
@@ -886,11 +1092,11 @@ export default function MISPage() {
 
                 <div className="flex items-center justify-between pt-2 border-t border-slate-100 gap-2">
                   <select
-                    value={(rec.status || 'PENDING').toUpperCase()}
-                    onChange={(e) => updateStatus(String(rec.id), e.target.value)}
+                    value={effStatus}
+                    onChange={(e) => updateStatus(String(rec.uid), e.target.value)}
                     className={`px-2 py-1 rounded font-black uppercase text-[10px] cursor-pointer outline-none border flex-1 ${
-                      (rec.status || '').toUpperCase() === 'RECEIVED' ? 'bg-emerald-100 text-emerald-600 border-emerald-200' :
-                      (rec.status || '').toUpperCase() === 'WAIVED' ? 'bg-slate-100 text-slate-600 border-slate-200' :
+                      effStatus === 'RECEIVED' ? 'bg-emerald-100 text-emerald-600 border-emerald-200' :
+                      effStatus === 'WAIVED' ? 'bg-slate-100 text-slate-600 border-slate-200' :
                       'bg-red-100 text-red-600 border-red-200'
                     }`}
                   >
@@ -904,7 +1110,7 @@ export default function MISPage() {
                     {rec.email_id && <a href={`mailto:${rec.email_id}`} className="p-1.5 bg-blue-50 text-blue-600 rounded border border-blue-200"><Mail size={14} /></a>}
 
                     <button
-                      onClick={() => setActiveMenuId(activeMenuId === rec.id ? null : rec.id)}
+                      onClick={() => setActiveMenuId(activeMenuId === rec.uid ? null : (rec.uid as string))}
                       className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold rounded border border-slate-300"
                     >
                       Actions ▾
@@ -912,12 +1118,12 @@ export default function MISPage() {
                   </div>
                 </div>
 
-                {activeMenuId === rec.id && (
+                {activeMenuId === rec.uid && (
                   <div className="flex gap-2 pt-2 border-t border-dashed border-slate-200">
                     <button onClick={() => handleReopen(rec)} className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 py-1.5 rounded text-[10px] font-bold border border-blue-200">
                       Reopen / Edit
                     </button>
-                    <button onClick={() => handleArchive(rec.id)} className="flex-1 bg-red-50 hover:bg-red-100 text-red-700 py-1.5 rounded text-[10px] font-bold border border-red-200">
+                    <button onClick={() => handleArchive(rec.uid as string)} className="flex-1 bg-red-50 hover:bg-red-100 text-red-700 py-1.5 rounded text-[10px] font-bold border border-red-200">
                       Delete
                     </button>
                   </div>
@@ -926,150 +1132,169 @@ export default function MISPage() {
             );
           })
         )}
+        {hasMore && (
+          <button onClick={() => setVisibleCount(c => c + PAGE_SIZE)} className="w-full py-2 text-xs font-bold text-blue-700 bg-white border border-slate-200 rounded">
+            Show more ({filteredRecords.length - visibleRecords.length} left)
+          </button>
+        )}
       </div>
 
-      {/* ========== DESKTOP VIEW ========== */}
-      <div className="hidden md:block bg-white border border-slate-300 rounded shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse table-fixed min-w-[1300px]">
-            <thead>
-              <tr className="bg-blue-950 text-white text-[11px] font-extrabold tracking-wider uppercase border-b border-blue-900">
-                <th className="p-2 border-r border-blue-900 w-[14%] text-center">
-                  <input
-                    type="text"
-                    value={filterRefNo}
-                    onChange={e => setFilterRefNo(e.target.value)}
-                    placeholder="REF NO"
-                    className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
-                  />
-                </th>
+      {/* ========== DESKTOP VIEW — screen me fit, table ke andar hi scroll, header sticky ========== */}
+      <div
+        className="hidden md:block flex-1 min-h-0 bg-white border border-slate-300 rounded shadow-xs overflow-auto"
+        onScroll={handleBodyScroll}
+      >
+        <table className="w-full text-left border-collapse table-fixed min-w-[1300px]">
+          <thead>
+            <tr className="bg-blue-950 text-white text-[11px] font-extrabold tracking-wider uppercase border-b border-blue-900">
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[14%] text-center">
+                <input
+                  type="text"
+                  value={filterRefNo}
+                  onChange={e => setFilterRefNo(e.target.value)}
+                  placeholder="REF NO"
+                  className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
+                />
+              </th>
 
-                <th className="p-2 border-r border-blue-900 w-[10%] text-center">
-                  <input
-                    type="text"
-                    value={filterDate}
-                    onChange={e => setFilterDate(e.target.value)}
-                    placeholder="DATE (DD/MM)"
-                    className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
-                  />
-                </th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[10%] text-center">
+                <input
+                  type="text"
+                  value={filterDate}
+                  onChange={e => setFilterDate(e.target.value)}
+                  placeholder="DATE (DD/MM)"
+                  className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
+                />
+              </th>
 
-                <th className="p-3 border-r border-blue-900 w-[16%] text-center">CUSTOMER NAME</th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-3 border-r border-blue-900 w-[16%] text-center">CUSTOMER NAME</th>
 
-                <th className="p-2 border-r border-blue-900 w-[13%] text-center">
-                  <input
-                    type="text"
-                    value={filterClient}
-                    onChange={e => setFilterClient(e.target.value)}
-                    placeholder="CLIENT"
-                    className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[10px] font-black focus:outline-none tracking-wider text-center"
-                  />
-                </th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[13%] text-center">
+                <input
+                  type="text"
+                  value={filterClient}
+                  onChange={e => setFilterClient(e.target.value)}
+                  placeholder="CLIENT"
+                  className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[10px] font-black focus:outline-none tracking-wider text-center"
+                />
+              </th>
 
-                <th className="p-2 border-r border-blue-900 w-[13%] text-center">
-                  <input
-                    type="text"
-                    value={filterRepresentative}
-                    onChange={e => setFilterRepresentative(e.target.value)}
-                    placeholder="REPRESENTATIVE"
-                    className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
-                  />
-                </th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[13%] text-center">
+                <input
+                  type="text"
+                  value={filterRepresentative}
+                  onChange={e => setFilterRepresentative(e.target.value)}
+                  placeholder="REPRESENTATIVE"
+                  className="w-full bg-transparent placeholder-blue-200/60 text-white uppercase text-[11px] font-black focus:outline-none tracking-wider text-center"
+                />
+              </th>
 
-                {/* ✅ FIXED: Case Type Dropdown — unique values */}
-                <th className="p-2 border-r border-blue-900 w-[12%] text-center">
-                  <select
-                    value={filterCaseType}
-                    onChange={e => setFilterCaseType(e.target.value)}
-                    className="w-full bg-transparent text-white font-black text-[11px] uppercase focus:outline-none cursor-pointer text-center border-none"
-                    style={{ textAlignLast: 'center' }}
-                  >
-                    <option value="ALL" className="text-slate-900 font-bold">CASE TYPE</option>
-                    <option value="NEW CONSTRUCTION" className="text-slate-900 font-bold">NEW CONSTRUCTION</option>
-                    <option value="RENOVATION" className="text-slate-900 font-bold">RENOVATION</option>
-                    <option value="ROUTE MAP" className="text-slate-900 font-bold">ROUTE MAP</option>
-                    <option value="CONSTRUCTION PLAN" className="text-slate-900 font-bold">CONSTRUCTION PLAN</option>
-                    <option value="DEED_DRAFT" className="text-slate-900 font-bold">DEED_DRAFT</option>
-                  </select>
-                </th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[12%] text-center">
+                <select
+                  value={filterCaseType}
+                  onChange={e => setFilterCaseType(e.target.value)}
+                  className="w-full bg-transparent text-white font-black text-[11px] uppercase focus:outline-none cursor-pointer text-center border-none"
+                  style={{ textAlignLast: 'center' }}
+                >
+                  <option value="ALL" className="text-slate-900 font-bold">CASE TYPE</option>
+                  <option value="NEW CONSTRUCTION" className="text-slate-900 font-bold">NEW CONSTRUCTION</option>
+                  <option value="RENOVATION" className="text-slate-900 font-bold">RENOVATION</option>
+                  <option value="ROUTE MAP" className="text-slate-900 font-bold">ROUTE MAP</option>
+                  <option value="CONSTRUCTION PLAN" className="text-slate-900 font-bold">CONSTRUCTION PLAN</option>
+                  <option value="DEED_DRAFT" className="text-slate-900 font-bold">DEED_DRAFT</option>
+                </select>
+              </th>
 
-                <th className="p-3 border-r border-blue-900 w-[9%] text-center">FEE STANDARD</th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-3 border-r border-blue-900 w-[9%] text-center">FEE STANDARD</th>
 
-                <th className="p-2 border-r border-blue-900 w-[12%] text-center">
-                  <select
-                    value={filterStatus}
-                    onChange={e => setFilterStatus(e.target.value)}
-                    className="w-full bg-transparent text-white font-black text-[11px] uppercase focus:outline-none cursor-pointer text-center border-none"
-                  >
-                    <option value="ALL" className="text-slate-900 font-bold">STATUS</option>
-                    <option value="PENDING" className="text-slate-900 font-bold">PENDING</option>
-                    <option value="RECEIVED" className="text-slate-900 font-bold">RECEIVED</option>
-                    <option value="WAIVED" className="text-slate-900 font-bold">WAIVED</option>
-                  </select>
-                </th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-2 border-r border-blue-900 w-[12%] text-center">
+                <select
+                  value={filterStatus}
+                  onChange={e => setFilterStatus(e.target.value)}
+                  className="w-full bg-transparent text-white font-black text-[11px] uppercase focus:outline-none cursor-pointer text-center border-none"
+                >
+                  <option value="ALL" className="text-slate-900 font-bold">STATUS</option>
+                  <option value="PENDING" className="text-slate-900 font-bold">PENDING</option>
+                  <option value="RECEIVED" className="text-slate-900 font-bold">RECEIVED</option>
+                  <option value="WAIVED" className="text-slate-900 font-bold">WAIVED</option>
+                </select>
+              </th>
 
-                <th className="p-3 w-[10%] text-center">ACTIONS</th>
+              <th className="sticky top-0 z-20 bg-blue-950 p-3 w-[10%] text-center">ACTIONS</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 text-slate-700 text-[11px] font-bold bg-white">
+            {loading ? (
+              <tr><td colSpan={9} className="text-center py-6 text-slate-400">Syncing active engine tables...</td></tr>
+            ) : filteredRecords.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="text-center py-7 text-slate-400 font-medium">
+                  <div className="flex flex-col items-center gap-1 justify-center"><AlertCircle size={16} /><span>No logs match current search fields.</span></div>
+                </td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-slate-700 text-[11px] font-bold bg-white">
-              {loading ? (
-                <tr><td colSpan={9} className="text-center py-6 text-slate-400">Syncing active engine tables...</td></tr>
-              ) : filteredRecords.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="text-center py-7 text-slate-400 font-medium">
-                    <div className="flex flex-col items-center gap-1 justify-center"><AlertCircle size={16} /><span>No logs match current search fields.</span></div>
-                  </td>
-                </tr>
-              ) : (
-                filteredRecords.map((rec) => {
-                  const cleanName = (rec.customer_name || "").split(/s\/o|d\/o|w\/o/i)[0].replace(/[,.-]+$/, "").trim().toUpperCase();
-                  return (
-                    <tr key={rec.id} className="border-b hover:bg-slate-50 transition-all text-[11px] font-bold whitespace-nowrap uppercase">
-                      <td className="p-2 font-mono text-blue-700">{rec.ref_no}</td>
-                      <td className="p-2 text-slate-500 text-center">{rec.created_date ? new Date(rec.created_date).toLocaleDateString('en-GB') : "-"}</td>
-                      <td className="p-2 text-slate-900">
-                        <div className="flex flex-col">
-                          <span>{cleanName}</span>
-                          <div className="flex gap-2 mt-1">
+            ) : (
+              visibleRecords.map((rec) => {
+                const cleanName = (rec.customer_name || "").split(/s\/o|d\/o|w\/o/i)[0].replace(/[,.-]+$/, "").trim().toUpperCase();
+                const clientText = rec.client_name ? rec.client_name.toUpperCase() : "N/A";
+                const repText = rec.representative ? rec.representative.toUpperCase() : "N/A";
+                const caseText = rec.case_type ? rec.case_type.toUpperCase() : "N/A";
+                const effStatus = getEffectiveStatus(rec.status);
+                return (
+                  <tr key={rec.uid} className="border-b hover:bg-slate-50 transition-all text-[11px] font-bold uppercase align-middle">
+                    {/* ✅ FIX (overlap): nowrap hata kar 2-line clamp — lamba text ab agle column par nahi chadhta */}
+                    <td className="px-2 py-1.5 font-mono text-blue-700"><div style={{ ...clampStyle, overflowWrap: 'anywhere' }} title={rec.ref_no}>{rec.ref_no}</div></td>
+                    <td className="px-2 py-1.5 text-slate-500 text-center">{rec.created_date ? new Date(rec.created_date).toLocaleDateString('en-GB') : "-"}</td>
+                    <td className="px-2 py-1.5 text-slate-900">
+                      <div className="flex flex-col">
+                        <div style={clampStyle} title={cleanName}>{cleanName}</div>
+                        {(rec.mobile_no || rec.email_id) && (
+                          <div className="flex gap-2 mt-0.5">
                             {rec.mobile_no && <a href={`https://wa.me/91${rec.mobile_no}`} target="_blank" className="text-emerald-600"><MessageSquare size={12} /></a>}
                             {rec.email_id && <a href={`mailto:${rec.email_id}`} className="text-blue-600"><Mail size={12} /></a>}
                           </div>
-                        </div>
-                      </td>
-                      <td className="p-2 text-slate-800 text-center">{rec.client_name ? rec.client_name.toUpperCase() : "N/A"}</td>
-                      <td className="p-2 text-slate-600 text-center">{rec.representative ? rec.representative.toUpperCase() : "N/A"}</td>
-                      <td className="p-2 text-slate-900 text-center">{rec.case_type ? rec.case_type.toUpperCase() : "N/A"}</td>
-                      <td className="p-2 text-center">₹{(rec.fee_standard || 0).toLocaleString('en-IN')}</td>
-                      <td className="p-2 text-center">
-                        <select
-                          value={(rec.status || 'PENDING').toUpperCase()}
-                          onChange={(e) => updateStatus(String(rec.id), e.target.value)}
-                          className={`px-2 py-1.5 rounded font-black uppercase text-[10px] cursor-pointer outline-none border ${
-                            (rec.status || '').toUpperCase() === 'RECEIVED' ? 'bg-emerald-100 text-emerald-600 border-emerald-200' :
-                            (rec.status || '').toUpperCase() === 'WAIVED' ? 'bg-slate-100 text-slate-600 border-slate-200' :
-                            'bg-red-100 text-red-600 border-red-200'
-                          }`}
-                        >
-                          <option value="PENDING" className="text-red-600 font-bold bg-white">PENDING</option>
-                          <option value="RECEIVED" className="text-emerald-600 font-bold bg-white">RECEIVED</option>
-                          <option value="WAIVED" className="text-slate-600 font-bold bg-white">WAIVED</option>
-                        </select>
-                      </td>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-2 py-1.5 text-slate-800 text-center"><div style={clampStyle} title={clientText}>{clientText}</div></td>
+                    <td className="px-2 py-1.5 text-slate-600 text-center"><div style={clampStyle} title={repText}>{repText}</div></td>
+                    <td className="px-2 py-1.5 text-slate-900 text-center"><div style={clampStyle} title={caseText}>{caseText}</div></td>
+                    <td className="px-2 py-1.5 text-center">₹{(rec.fee_standard || 0).toLocaleString('en-IN')}</td>
+                    <td className="px-2 py-1.5 text-center">
+                      <select
+                        value={effStatus}
+                        onChange={(e) => updateStatus(String(rec.uid), e.target.value)}
+                        className={`px-2 py-1.5 rounded font-black uppercase text-[10px] cursor-pointer outline-none border ${
+                          effStatus === 'RECEIVED' ? 'bg-emerald-100 text-emerald-600 border-emerald-200' :
+                          effStatus === 'WAIVED' ? 'bg-slate-100 text-slate-600 border-slate-200' :
+                          'bg-red-100 text-red-600 border-red-200'
+                        }`}
+                      >
+                        <option value="PENDING" className="text-red-600 font-bold bg-white">PENDING</option>
+                        <option value="RECEIVED" className="text-emerald-600 font-bold bg-white">RECEIVED</option>
+                        <option value="WAIVED" className="text-slate-600 font-bold bg-white">WAIVED</option>
+                      </select>
+                    </td>
 
-                      <ActionMenu
-                        rec={rec}
-                        activeMenuId={activeMenuId}
-                        setActiveMenuId={setActiveMenuId}
-                        handleReopen={handleReopen}
-                        handleArchive={handleArchive}
-                      />
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                    <ActionMenu
+                      rec={rec}
+                      activeMenuId={activeMenuId}
+                      setActiveMenuId={setActiveMenuId}
+                      handleReopen={handleReopen}
+                      handleArchive={handleArchive}
+                    />
+                  </tr>
+                );
+              })
+            )}
+            {!loading && hasMore && (
+              <tr>
+                <td colSpan={9} className="text-center py-2 text-[11px] text-slate-400 font-medium normal-case">
+                  Showing {visibleRecords.length} of {filteredRecords.length} — scroll karein, baaki apne aap load hongi
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
 
       {/* ========== AuthModal — actual props match ========== */}

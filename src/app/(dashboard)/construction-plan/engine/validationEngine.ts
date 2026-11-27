@@ -432,7 +432,9 @@ export function validateConstructionPlan(
           ? (actual['BATHROOM'] || 0) + (actual['ATTACHED TOILET'] || 0)
           : (actual[key] || 0);
         if (actualCount < count) {
-          errors.push({ floor, roomKey: key, severity: 'ERROR', message: `${floor}: Requested room missing from final geometry → ${key} (${actualCount}/${count}).` });
+          // v33: bade plot ke auto program ke OPTIONAL rooms (dining / pooja / utility / store / study) layout me na aaye to sirf warning
+          const optionalKey = /^(DINING|DINING ROOM|POOJA ROOM|UTILITY|STORE|STORE ROOM|STUDY ROOM)$/.test(String(key));
+          (optionalKey ? warnings : errors).push({ floor, roomKey: key, severity: optionalKey ? 'WARNING' : 'ERROR', message: `${floor}: Requested room missing from final geometry → ${key} (${actualCount}/${count}).` });
         }
       }
     }

@@ -4434,7 +4434,12 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
     const got = key === 'BATHROOM'
       ? (presentCounts['BATHROOM'] || 0) + (presentCounts['ATTACHED TOILET'] || 0) + (presentCounts['COMMON TOILET'] || 0)
       : (presentCounts[key] || 0);
-    if (got < wanted) errors.push(`${floorName}: REQUIRED ROOM MISSING → ${key}. Requested ${wanted}, got ${got}.`);
+    if (got < wanted) {
+      // v33: bade plot ke auto program me jo OPTIONAL rooms (dining / pooja / utility / store / study) layout me nahi aa paaye - ye plan ko invalid nahi karte, sirf warning
+      const optional = /^(DINING|DINING ROOM|POOJA ROOM|UTILITY|STORE|STORE ROOM|STUDY ROOM)$/.test(String(key));
+      const msg = `${floorName}: REQUIRED ROOM MISSING → ${key}. Requested ${wanted}, got ${got}.`;
+      if (optional && Array.isArray(warnings)) warnings.push(msg.replace('REQUIRED ROOM MISSING', 'optional room nahi aaya')); else errors.push(msg);
+    }
   }
 
   for (const room of rooms) {

@@ -6,7 +6,7 @@ export function getMaharashtraDeedContent(deedType: string, data: any) {
     <p><b>First Party (Vendor):</b> ${data.sellers?.[0]?.name || ""}</p>
     <p><b>Second Party (Purchaser):</b> ${data.buyers?.[0]?.name || ""}</p>
     <p><b>Property Description:</b> ${data.propertyAddress}, Area: ${data.plotArea} Sq. Ft. in ${data.cityName}, Maharashtra.</p>
-    <p><b>Consideration Value:</b> ₹ ${data.considerationAmount}/-</p>
+    <p><b>Consideration Value:</b> ₹ ${data.considerationAmount || ".............."}/-</p>
     <p>This execution is governed as per the Maharashtra Stamp Act and Registration Rules.</p>
   `;
 }

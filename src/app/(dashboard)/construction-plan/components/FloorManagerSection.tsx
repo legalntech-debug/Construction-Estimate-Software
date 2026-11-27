@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { FloorData as BaseFloorData, FloorRoom as BaseFloorRoom } from "../engine/planningTypes";
+import DimInput from "./DimInput";
 
 import {
   getParkingWidth,
@@ -402,7 +403,17 @@ interface FloorManagerSectionProps {
   floorRooms: Record<string, Record<string, FloorRoom>>;
   updateFloorAreaDirect: (floor: string, area: number) => void;
   /** v28: irregular / L plot - specific area ko rectangular banane ka button (sirf zarurat par dikhta hai) */
-  shapeRect?: { status: (floor: string) => "OFFER" | "APPLIED" | null; make: (floor: string) => void; reset: (floor: string) => void };
+  shapeRect?: {
+    status: (floor: string) => "OFFER" | "APPLIED" | null; make: (floor: string) => void; reset: (floor: string) => void;
+    /** v33: L plot - floor shape option (poora plot / rectangle / apna L-shape) */
+    lShape?: {
+      enabled: (floor: string) => boolean;
+      mode: (floor: string) => "PLOT" | "RECT" | "L";
+      setMode: (floor: string, mode: "PLOT" | "RECT" | "L") => void;
+      dims: (floor: string) => { A: number; D: number; E: number; F: number };
+      setDim: (floor: string, key: "A" | "D" | "E" | "F", val: number) => void;
+    };
+  };
   updateFloorDimensions?: (floor: string, width: number, length: number) => void;
   updateFloorSetbacks?: (floor: string, setback: { front?: number; rear?: number; left?: number; right?: number }) => void;
   updateFloorPosition?: (floor: string, x: number, y: number) => void;
@@ -1056,6 +1067,33 @@ export default function FloorManagerSection({
 
   // v28: irregular / L plot par chhota area diya ho tabhi "RECTANGULAR BANAO" dikhta hai; laga ho to "POORA SHAPE" se wapas
   const renderRectBtn = (floor: string) => {
+    const ls = shapeRect?.lShape;
+    if (ls && ls.enabled(floor)) {
+      const mode = ls.mode(floor);
+      const d = ls.dims(floor);
+      const lbl: Array<["A" | "D" | "E" | "F", string]> = [["A", "A (chaudai)"], ["D", "D (lambai)"], ["E", "E (notch chaudai)"], ["F", "F (notch lambai)"]];
+      return (
+        <div className="mt-1 space-y-1 text-left">
+          <select value={mode} onChange={(e) => ls.setMode(floor, e.target.value as "PLOT" | "RECT" | "L")}
+            className="w-full border-2 border-indigo-700 bg-white text-[9px] font-black p-1">
+            <option value="PLOT">FLOOR SHAPE: POORA PLOT (L)</option>
+            <option value="RECT">FLOOR SHAPE: RECTANGLE</option>
+            <option value="L">FLOOR SHAPE: APNA L-SHAPE</option>
+          </select>
+          {mode === "L" && (
+            <div className="grid grid-cols-2 gap-1">
+              {lbl.map(([k, t]) => (
+                <label key={k} className="flex flex-col text-[8px] font-black uppercase leading-tight">
+                  <span>{t}</span>
+                  <DimInput value={d[k]} onCommit={(v) => ls.setDim(floor, k, v)} ariaLabel={`${floor} L ${k}`}
+                    className="border-2 border-black p-1 text-center text-[11px] font-black bg-white w-full" />
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
     const st = shapeRect?.status(floor);
     if (!st || !shapeRect) return null;
     return st === "OFFER" ? (
@@ -1164,6 +1202,7 @@ export default function FloorManagerSection({
                 <input
                   type="number"
                   value={data.area || Number((currentWidth * currentLength).toFixed(2))}
+                  readOnly={shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L"}
                   onChange={(e) => updateFloorAreaDirect(floor, Number(e.target.value) || 0)}
                   className="w-full border-2 border-black p-1.5 text-center font-black text-xs bg-white"
                 />
@@ -1319,7 +1358,8 @@ export default function FloorManagerSection({
                         <input
                           type="number"
                           value={data.area || totalFloorBuiltUp || ""}
-                          onChange={(e) => updateFloorAreaDirect(floor, Number(e.target.value) || 0)}
+                          readOnly={shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L"}
+                  onChange={(e) => updateFloorAreaDirect(floor, Number(e.target.value) || 0)}
                           className="w-24 border-2 border-black p-1.5 text-center font-black text-xs bg-white"
                         />
                         <span className="text-[10px] font-black">SQ.FT</span>

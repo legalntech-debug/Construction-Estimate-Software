@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useDeferredValue } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { FolderOpen, History, RotateCcw, Search } from "lucide-react";
@@ -7,123 +7,259 @@ import HistoryModal from "../../components/HistoryModal";
 
 // ✅ NEW: Construction Plan reopen handler (separate utility)
 import { handleConstructionPlanReopen } from "./components/handleConstructionPlanReopen";
+// ✅ NEW: fast list loading helpers
+import {
+  MIS_LIST_COLS,
+  SERVICE_LIST_COLS,
+  getListSelect,
+  clearListSelectCache,
+  fetchAllRows,
+} from "./components/fastLoad";
+
+const PAGE_SIZE = 80; // ek baar me itni rows render hoti hain, scroll karne par aur aati hain
+
+// dd/mm/yyyy — display aur search dono me same (browser locale par depend nahi)
+const formatDate = (v: any): string => {
+  if (!v) return "-";
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return "-";
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+};
+const isoDate = (v: any): string => {
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+};
+
+// Lamba text 2 line me rukta hai (overlap nahi), poora text hover (title) par milta hai
+const clampStyle: React.CSSProperties = {
+  display: "-webkit-box",
+  WebkitLineClamp: 2,
+  WebkitBoxOrient: "vertical",
+  overflow: "hidden",
+  overflowWrap: "anywhere",
+  lineHeight: 1.25,
+  whiteSpace: "normal",
+};
+
+// Sorting helpers
+const tsOf = (row: any): number => {
+  const t = new Date(row.created_at || row.created_date || 0).getTime();
+  return isNaN(t) ? 0 : t;
+};
+// "LNT/26-27/GAURAV/U001/C0766" -> 766 (last segment ke aakhri digits)
+const refSeq = (ref: any): number => {
+  const last = String(ref || "").split("/").pop() || "";
+  const m = last.match(/(\d+)\s*$/);
+  return m ? parseInt(m[1], 10) : 0;
+};
+
+// service_records row -> reopen ke liye normalized record (deed drafts + construction plans)
+const normalizeServiceRow = (item: any) => {
+  const buyerName =
+    item.form_snapshot?.buyers?.[0]?.name || item.snap_buyer_name || item.customer_name || "Valued Client";
+  return {
+    id: item.id,
+    uid: `service_records:${item.id}`,
+    source_table: "service_records" as const,
+    ref_no: item.ref_no,
+    created_date: item.created_at || item.created_date,
+    customer_name: buyerName,
+    client_name: item.client_name,
+    representative: item.representative,
+    case_type: item.case_type || "DEED_DRAFT",
+    fee: item.user_payment || item.fee_standard || 0,
+    property_address: item.property_address,
+    plot_area: item.plot_area,
+    property_type: item.property_type,
+    form_snapshot: item.form_snapshot,
+    isDeedDraft: true,
+    // ✅ Extra fields for construction plan reopen
+    state_name: item.state_name,
+    city_district: item.city_district,
+    deed_type: item.deed_type,
+    output_language: item.output_language,
+    boundary_north: item.boundary_north,
+    boundary_south: item.boundary_south,
+    boundary_east: item.boundary_east,
+    boundary_west: item.boundary_west,
+    road_side: item.road_side,
+    floor_details: item.floor_details,
+    fee_mode: item.fee_mode,
+    gateway_fee: item.gateway_fee,
+    user_payment: item.user_payment,
+  };
+};
+
+const withSearchIndex = (row: any) => {
+  row._q = [
+    row.ref_no, row.customer_name, row.client_name, row.representative, formatDate(row.created_date), isoDate(row.created_date),
+  ]
+    .map((x) => String(x || "").toLowerCase())
+    .join("\u0001");
+  return row;
+};
 
 export default function ReopenOldCase() {
   const [cases, setCases] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const deferredQuery = useDeferredValue(searchQuery);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [openingUid, setOpeningUid] = useState<string | null>(null);
+  // Action menu `fixed` hai taaki table ke andar scroll hone par kate nahi
+  const [menu, setMenu] = useState<{ uid: string; left: number; top?: number; bottom?: number } | null>(null);
   const [showHistory, setShowHistory] = useState<string | null>(null);
 
   const router = useRouter();
 
-  useEffect(() => {
-    const fetchCases = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('role')
-        .eq('id', user.id)
-        .maybeSingle();
-
-      const userRole = (profile?.role || "").toLowerCase();
-      const isAdmin = userRole === "admin";
-
-      let misData: any[] = [];
-      let serviceData: any[] = [];
-
-      if (isAdmin) {
-        const { data: mis, error: misError } = await supabase
-          .from('mis_records')
-          .select('*')
-          .order('created_date', { ascending: false });
-        if (!misError) misData = mis || [];
-
-        const { data: srv, error: srvError } = await supabase
-          .from('service_records')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (!srvError) serviceData = srv || [];
-      } else {
-        // ✅ No embedded join: mis_records <-> estimates has no foreign key any more (fk_mis_estimates was
-        //    dropped so certificate refs can live in mis_records), so `estimates!inner(user_id)` fails.
-        //    A user's MIS rows = rows with their user_id + rows whose ref_no belongs to one of their estimates.
-        const { data: myEstimates } = await supabase
-          .from('estimates')
-          .select('ref_no')
-          .eq('user_id', user.id);
-        const myRefs = (myEstimates || []).map((e: any) => e.ref_no).filter(Boolean) as string[];
-
-        const queries: PromiseLike<{ data: any[] | null; error: any }>[] = [
-          supabase.from('mis_records').select('*').eq('user_id', user.id),
-        ];
-        // chunked so the URL of the .in() filter stays short
-        for (let i = 0; i < myRefs.length; i += 100) {
-          queries.push(
-            supabase.from('mis_records').select('*').in('ref_no', myRefs.slice(i, i + 100))
-          );
-        }
-        const results = await Promise.all(queries);
-
-        const byRef = new Map<string, any>();
-        results.forEach((r) => {
-          if (r.error) console.error('[REOPEN] mis_records fetch error:', r.error);
-          (r.data || []).forEach((row: any) => byRef.set(row.ref_no, row));
-        });
-        misData = Array.from(byRef.values());
-
-        const { data: srv, error: srvError } = await supabase
-          .from('service_records')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false });
-        if (!srvError) serviceData = srv || [];
-      }
-
-      // Normalize service_records (deed drafts + construction plans)
-      const normalizedServiceData = serviceData.map((item) => {
-        const buyerName = item.form_snapshot?.buyers?.[0]?.name || item.customer_name || "Valued Client";
-        return {
-          id: item.id,
-          ref_no: item.ref_no,
-          created_date: item.created_at || item.created_date,
-          customer_name: buyerName,
-          client_name: item.client_name,
-          representative: item.representative,
-          case_type: item.case_type || "DEED_DRAFT",
-          fee: item.user_payment || item.fee_standard || 0,
-          property_address: item.property_address,
-          plot_area: item.plot_area,
-          property_type: item.property_type,
-          form_snapshot: item.form_snapshot,
-          isDeedDraft: true,
-          // ✅ Extra fields for construction plan reopen
-          state_name: item.state_name,
-          city_district: item.city_district,
-          deed_type: item.deed_type,
-          output_language: item.output_language,
-          boundary_north: item.boundary_north,
-          boundary_south: item.boundary_south,
-          boundary_east: item.boundary_east,
-          boundary_west: item.boundary_west,
-          road_side: item.road_side,
-          floor_details: item.floor_details,
-          fee_mode: item.fee_mode,
-          gateway_fee: item.gateway_fee,
-          user_payment: item.user_payment,
-        };
-      });
-
-      const combined = [...misData, ...normalizedServiceData].sort((a, b) => {
-        const dateA = new Date(a.created_date || a.created_at || 0).getTime();
-        const dateB = new Date(b.created_date || b.created_at || 0).getTime();
-        return dateB - dateA;
-      });
-
-      setCases(combined);
+  // ========== Fit to screen ==========
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [fitHeight, setFitHeight] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const calc = () => {
+      const el = rootRef.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top;
+      const bottomGap = window.innerWidth < 768 ? 80 : 16; // mobile me neeche nav ke liye jagah
+      setFitHeight(Math.max(420, Math.floor(window.innerHeight - top - bottomGap)));
     };
-    fetchCases();
+    calc();
+    const t = setTimeout(calc, 300);
+    window.addEventListener("resize", calc);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", calc);
+    };
+  }, []);
+
+  // ========== Data (fast) ==========
+  // 1) cache se turant dikhao  2) profile + columns parallel  3) dono tables parallel, sirf zaroori columns
+  // 4) same ref_no ki 2 rows ko 1 karo  5) poora record (form_snapshot etc.) sirf "Reopen" dabane par
+  useEffect(() => {
+    let alive = true;
+
+    const build = (misData: any[], serviceData: any[]) => {
+      const services = (serviceData || []).map((item) => withSearchIndex(normalizeServiceRow(item)));
+      const serviceRefs = new Set(services.map((s) => String(s.ref_no || "").trim().toUpperCase()).filter(Boolean));
+
+      // ✅ FIX (double entry): deed / construction plan ki ref_no dono tables me hoti hai.
+      // service_records wali row me form_snapshot hota hai (reopen usi se chalta hai), isliye wahi rakhte hain.
+      const mis = (misData || [])
+        .filter((row) => !serviceRefs.has(String(row.ref_no || "").trim().toUpperCase()))
+        .map((row) =>
+          withSearchIndex({
+            ...row,
+            uid: `mis_records:${row.id}`,
+            source_table: "mis_records" as const,
+            created_date: row.created_date || row.created_at,
+          })
+        );
+
+      // ✅ Sabse naya case sabse upar: pehle poora timestamp (created_at — created_date kabhi sirf date hoti hai),
+      // same time par ref no. ka last number bada ho wo upar (jaise ...C0766 > ...C0765)
+      return [...mis, ...services].sort((a, b) => {
+        const diff = tsOf(b) - tsOf(a);
+        if (diff !== 0) return diff;
+        const seqDiff = refSeq(b.ref_no) - refSeq(a.ref_no);
+        if (seqDiff !== 0) return seqDiff;
+        return String(b.ref_no || "").localeCompare(String(a.ref_no || ""));
+      });
+    };
+
+    const load = async () => {
+      try {
+        // getSession() local hai (network call nahi) — getUser() se tez
+        const { data: { session } } = await supabase.auth.getSession();
+        const user = session?.user;
+        if (!user) { if (alive) setLoading(false); return; }
+
+        const cacheKey = `reopen_cache_v2_${user.id}`;
+        try {
+          const raw = sessionStorage.getItem(cacheKey);
+          if (raw) {
+            const cached = JSON.parse(raw);
+            if (alive && Array.isArray(cached) && cached.length > 0) {
+              setCases(cached);
+              setLoading(false);
+            }
+          }
+        } catch {}
+        if (alive) setRefreshing(true);
+
+        const [profileRes, misSelect, serviceSelect] = await Promise.all([
+          supabase.from("profiles").select("role").eq("id", user.id).maybeSingle(),
+          getListSelect("mis_records", MIS_LIST_COLS),
+          getListSelect("service_records", SERVICE_LIST_COLS),
+        ]);
+        const isAdmin = String((profileRes.data as any)?.role || "").toLowerCase() === "admin";
+
+        const fetchMis = async (): Promise<any[]> => {
+          const run = async (sel: string) => {
+            if (isAdmin) return fetchAllRows("mis_records", sel);
+
+            // ✅ No embedded join: mis_records <-> estimates ka foreign key hata diya gaya hai.
+            //    User ki MIS rows = unki user_id wali rows + wo rows jinki ref_no unke estimates ki hai.
+            const [own, myEstimates] = await Promise.all([
+              fetchAllRows("mis_records", sel, (q) => q.eq("user_id", user.id)),
+              fetchAllRows("estimates", "ref_no", (q) => q.eq("user_id", user.id), "ref_no").catch(() => [] as any[]),
+            ]);
+            const myRefs = (myEstimates || []).map((e: any) => e.ref_no).filter(Boolean) as string[];
+
+            // chunked taaki .in() ka URL chhota rahe — chunks parallel chalte hain
+            const chunks: string[][] = [];
+            for (let i = 0; i < myRefs.length; i += 100) chunks.push(myRefs.slice(i, i + 100));
+            const chunkResults = await Promise.all(
+              chunks.map((c) =>
+                fetchAllRows("mis_records", sel, (q) => q.in("ref_no", c)).catch((err) => {
+                  console.error("[REOPEN] mis_records fetch error:", err);
+                  return [] as any[];
+                })
+              )
+            );
+
+            const byRef = new Map<string, any>();
+            [own, ...chunkResults].forEach((rows) => rows.forEach((row: any) => byRef.set(row.ref_no || `id:${row.id}`, row)));
+            return Array.from(byRef.values());
+          };
+          try {
+            return await run(misSelect);
+          } catch (e) {
+            if (misSelect !== "*") { clearListSelectCache("mis_records"); return await run("*"); }
+            console.error("[REOPEN] mis_records fetch error:", e);
+            return [];
+          }
+        };
+
+        const fetchService = async (): Promise<any[]> => {
+          const run = (sel: string) => fetchAllRows("service_records", sel, isAdmin ? undefined : (q) => q.eq("user_id", user.id));
+          try {
+            return await run(serviceSelect);
+          } catch (e) {
+            if (serviceSelect !== "*") {
+              clearListSelectCache("service_records");
+              try { return await run("*"); } catch (e2) { console.error(e2); return []; }
+            }
+            console.error("[REOPEN] service_records fetch error:", e);
+            return [];
+          }
+        };
+
+        const [misData, serviceData] = await Promise.all([fetchMis(), fetchService()]);
+        if (!alive) return;
+
+        const combined = build(misData, serviceData);
+        setCases(combined);
+        try { sessionStorage.setItem(cacheKey, JSON.stringify(combined)); } catch {}
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (alive) { setLoading(false); setRefreshing(false); }
+      }
+    };
+
+    load();
+    return () => { alive = false; };
   }, []);
 
   const handleReopen = (record: any) => {
@@ -229,36 +365,95 @@ export default function ReopenOldCase() {
     }
   };
 
-  const filteredCases = cases.filter((row) => {
-    const query = searchQuery.toLowerCase();
-    const refNo = (row.ref_no || "").toLowerCase();
-    const customer = (row.customer_name || "").toLowerCase();
-    const client = (row.client_name || "").toLowerCase();
-    const rep = (row.representative || "").toLowerCase();
-    const dateStr = new Date(row.created_date).toLocaleDateString().toLowerCase();
+  // ✅ Reopen dabane par hi poora record (form_snapshot, floor_details, ...) laate hain
+  const openCase = async (row: any) => {
+    if (openingUid) return;
+    setMenu(null);
+    setOpeningUid(row.uid);
+    try {
+      const table = row.source_table || "mis_records";
+      const { data, error } = await supabase.from(table).select("*").eq("id", row.id).maybeSingle();
+      if (error || !data) throw error || new Error("Record not found");
+      const full =
+        table === "service_records"
+          ? normalizeServiceRow(data)
+          : { ...data, created_date: (data as any).created_date || (data as any).created_at };
+      handleReopen(full);
+    } catch (e: any) {
+      alert("Case load nahi ho paya: " + (e?.message || e));
+    } finally {
+      setOpeningUid(null);
+    }
+  };
 
-    return (
-      refNo.includes(query) ||
-      customer.includes(query) ||
-      client.includes(query) ||
-      rep.includes(query) ||
-      dateStr.includes(query)
+  const filteredCases = useMemo(() => {
+    const query = deferredQuery.trim().toLowerCase();
+    if (!query) return cases;
+    return cases.filter((row) => (row._q || "").includes(query));
+  }, [cases, deferredQuery]);
+
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [deferredQuery]);
+
+  const visibleCases = useMemo(() => filteredCases.slice(0, visibleCount), [filteredCases, visibleCount]);
+  const hasMore = visibleCases.length < filteredCases.length;
+
+  const handleBodyScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 300) {
+      setVisibleCount((c) => (c < filteredCases.length ? c + PAGE_SIZE : c));
+    }
+  };
+
+  // Action menu: scroll / resize / bahar click par band
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    document.addEventListener("click", close);
+    return () => {
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+      document.removeEventListener("click", close);
+    };
+  }, [menu]);
+
+  const openMenu = (e: React.MouseEvent<HTMLButtonElement>, uid: string) => {
+    e.stopPropagation();
+    if (menu?.uid === uid) { setMenu(null); return; }
+    const r = e.currentTarget.getBoundingClientRect();
+    const openUp = window.innerHeight - r.bottom < 110;
+    setMenu(
+      openUp
+        ? { uid, left: r.left + r.width / 2, bottom: window.innerHeight - r.top + 4 }
+        : { uid, left: r.left + r.width / 2, top: r.bottom + 4 }
     );
-  });
+  };
+
+  const menuRow = menu ? cases.find((c) => c.uid === menu.uid) : null;
 
   return (
-    <div className="p-4 md:p-6 bg-slate-50 min-h-screen pb-24">
+    <div
+      ref={rootRef}
+      style={fitHeight ? { height: fitHeight } : undefined}
+      className="flex flex-col gap-3 p-4 md:p-6 bg-slate-50 overflow-hidden"
+    >
       {/* Header */}
-      <div className="mb-4 bg-white p-4 rounded-lg border-l-4 border-blue-950 shadow-sm flex items-center justify-between">
+      <div className="shrink-0 bg-white p-3 md:p-4 rounded-lg border-l-4 border-blue-950 shadow-sm flex items-center justify-between">
         <div>
           <h1 className="text-base md:text-lg font-black text-slate-800 uppercase tracking-wider">Reopen Old Case</h1>
-          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Manage archived records & retrieval logs</p>
+          <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">
+            Manage archived records & retrieval logs
+            {refreshing && <span className="ml-2 normal-case font-semibold">· updating…</span>}
+          </p>
         </div>
         <FolderOpen className="text-blue-950 shrink-0" size={24} />
       </div>
 
       {/* Search Bar */}
-      <div className="mb-4 relative">
+      <div className="shrink-0 relative">
         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
           <Search size={16} />
         </div>
@@ -266,45 +461,45 @@ export default function ReopenOldCase() {
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search by Ref No, Customer Name, Client, Rep or Date..."
-          className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 shadow-sm focus:outline-none focus:border-blue-900 transition-all"
+          placeholder="Search by Ref No, Customer Name, Client, Rep or Date (dd/mm/yyyy)..."
+          className="w-full pl-9 pr-24 py-2.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 shadow-sm focus:outline-none focus:border-blue-900 transition-all"
         />
-        {searchQuery && (
-          <button
-            onClick={() => setSearchQuery("")}
-            className="absolute inset-y-0 right-0 pr-3 flex items-center text-[10px] font-bold text-slate-400 hover:text-slate-600"
-          >
-            CLEAR
-          </button>
-        )}
+        <div className="absolute inset-y-0 right-0 pr-3 flex items-center gap-3 text-[10px] font-bold text-slate-400">
+          {!loading && <span>{filteredCases.length} cases</span>}
+          {searchQuery && (
+            <button onClick={() => setSearchQuery("")} className="hover:text-slate-600">
+              CLEAR
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* MOBILE VIEW (CARDS) */}
-      <div className="block md:hidden space-y-3">
-        {filteredCases.length === 0 ? (
+      {/* MOBILE VIEW (CARDS) — apne andar scroll */}
+      <div className="md:hidden flex-1 min-h-0 overflow-y-auto space-y-3" onScroll={handleBodyScroll}>
+        {loading ? (
+          <div className="bg-white p-6 text-center rounded-lg border border-slate-200 text-xs text-slate-400 font-bold">
+            Loading cases...
+          </div>
+        ) : filteredCases.length === 0 ? (
           <div className="bg-white p-6 text-center rounded-lg border border-slate-200 text-xs text-slate-400 font-bold">
             No matching records found.
           </div>
         ) : (
-          filteredCases.map((row, index) => (
-            <div key={row.id} className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm relative">
+          visibleCases.map((row, index) => (
+            <div key={row.uid} className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm relative">
               <div className="flex justify-between items-start mb-2">
                 <span className="text-[10px] font-black bg-blue-100 text-blue-950 px-2 py-0.5 rounded">
                   #{index + 1}
                 </span>
-                <span className="text-[10px] font-bold text-slate-400">
-                  {new Date(row.created_date).toLocaleDateString()}
-                </span>
+                <span className="text-[10px] font-bold text-slate-400">{formatDate(row.created_date)}</span>
               </div>
 
               <div className="space-y-1 mb-3">
-                <div className="text-xs font-mono font-bold text-blue-700 truncate">
-                  {row.ref_no}
-                </div>
-                <div className="text-xs font-bold text-slate-800">
+                <div className="text-xs font-mono font-bold text-blue-700 break-all">{row.ref_no}</div>
+                <div className="text-xs font-bold text-slate-800 break-words">
                   Customer: <span className="font-normal text-slate-600">{row.customer_name}</span>
                 </div>
-                <div className="text-[11px] text-slate-600">
+                <div className="text-[11px] text-slate-600 break-words">
                   Client: <span className="font-semibold">{row.client_name || "N/A"}</span> | Rep: <span className="font-semibold">{row.representative || "N/A"}</span>
                 </div>
                 <div className="text-[10px] uppercase font-bold text-slate-500 pt-1">
@@ -314,10 +509,11 @@ export default function ReopenOldCase() {
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-100">
                 <button
-                  onClick={() => handleReopen(row)}
-                  className="flex items-center gap-1.5 bg-blue-950 text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase hover:bg-slate-800"
+                  onClick={() => openCase(row)}
+                  disabled={!!openingUid}
+                  className="flex items-center gap-1.5 bg-blue-950 text-white px-3 py-1.5 rounded text-[10px] font-bold uppercase hover:bg-slate-800 disabled:opacity-60"
                 >
-                  <RotateCcw size={12} /> Reopen
+                  <RotateCcw size={12} /> {openingUid === row.uid ? "Opening..." : "Reopen"}
                 </button>
                 <button
                   onClick={() => setShowHistory(row.ref_no)}
@@ -329,69 +525,94 @@ export default function ReopenOldCase() {
             </div>
           ))
         )}
+        {hasMore && (
+          <button onClick={() => setVisibleCount((c) => c + PAGE_SIZE)} className="w-full py-2 text-xs font-bold text-blue-700 bg-white border border-slate-200 rounded">
+            Show more ({filteredCases.length - visibleCases.length} left)
+          </button>
+        )}
       </div>
 
-      {/* DESKTOP VIEW (TABLE) */}
-      <div className="hidden md:block bg-white border border-slate-200 rounded-lg shadow-sm overflow-visible">
-        <table className="w-full border-collapse table-fixed">
-          <thead className="bg-blue-950 text-white text-[10px] uppercase font-black">
+      {/* DESKTOP VIEW (TABLE) — screen me fit, andar scroll, header sticky */}
+      <div
+        className="hidden md:block flex-1 min-h-0 bg-white border border-slate-200 rounded-lg shadow-sm overflow-auto"
+        onScroll={handleBodyScroll}
+      >
+        <table className="w-full border-collapse table-fixed min-w-[1000px]">
+          <thead className="text-white text-[10px] uppercase font-black">
             <tr>
-              <th className="p-4 w-[60px] text-center border-r border-blue-800">SR. NO</th>
-              <th className="p-4 w-[220px] text-left border-r border-blue-800">REF NO</th>
-              <th className="p-4 w-[100px] text-center border-r border-blue-800">DATE</th>
-              <th className="p-4 text-left border-r border-blue-800">CUSTOMER NAME</th>
-              <th className="p-4 text-center border-r border-blue-800">CLIENT NAME</th>
-              <th className="p-4 text-center border-r border-blue-800">REPRESENTATIVE</th>
-              <th className="p-4 text-center border-r border-blue-800">CASE TYPE</th>
-              <th className="p-4 w-[120px] text-center">ACTION</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 w-[60px] text-center border-r border-blue-800">SR. NO</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 w-[220px] text-left border-r border-blue-800">REF NO</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 w-[100px] text-center border-r border-blue-800">DATE</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 text-left border-r border-blue-800">CUSTOMER NAME</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 text-center border-r border-blue-800">CLIENT NAME</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 text-center border-r border-blue-800">REPRESENTATIVE</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 w-[150px] text-center border-r border-blue-800">CASE TYPE</th>
+              <th className="sticky top-0 z-20 bg-blue-950 px-3 py-3 w-[120px] text-center">ACTION</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-[11px] font-bold text-slate-600">
-            {filteredCases.length === 0 ? (
+            {loading ? (
+              <tr>
+                <td colSpan={8} className="p-8 text-center text-slate-400 font-bold">Loading cases...</td>
+              </tr>
+            ) : filteredCases.length === 0 ? (
               <tr>
                 <td colSpan={8} className="p-8 text-center text-slate-400 font-bold">
                   No matching records found.
                 </td>
               </tr>
             ) : (
-              filteredCases.map((row, index) => (
-                <tr key={row.id} className="hover:bg-slate-50 transition-colors">
-                  <td className="p-4 text-center">{index + 1}</td>
-                  <td className="p-4 text-blue-700 font-mono truncate">{row.ref_no}</td>
-                  <td className="p-4 text-center">{new Date(row.created_date).toLocaleDateString()}</td>
-                  <td className="p-4 truncate">{row.customer_name}</td>
-                  <td className="p-4 text-center">{row.client_name || "N/A"}</td>
-                  <td className="p-4 text-center">{row.representative || "N/A"}</td>
-                  <td className="p-4 text-center">{row.case_type}</td>
+              visibleCases.map((row, index) => (
+                <tr key={row.uid} className="hover:bg-slate-50 transition-colors align-middle">
+                  <td className="px-3 py-2 text-center">{index + 1}</td>
+                  {/* ✅ FIX (overlap): har cell 2-line clamp me — lamba text agle column par nahi chadhta */}
+                  <td className="px-3 py-2 text-blue-700 font-mono"><div style={clampStyle} title={row.ref_no}>{row.ref_no}</div></td>
+                  <td className="px-3 py-2 text-center">{formatDate(row.created_date)}</td>
+                  <td className="px-3 py-2"><div style={clampStyle} title={row.customer_name}>{row.customer_name}</div></td>
+                  <td className="px-3 py-2 text-center"><div style={clampStyle} title={row.client_name || "N/A"}>{row.client_name || "N/A"}</div></td>
+                  <td className="px-3 py-2 text-center"><div style={clampStyle} title={row.representative || "N/A"}>{row.representative || "N/A"}</div></td>
+                  <td className="px-3 py-2 text-center"><div style={clampStyle} title={row.case_type}>{row.case_type}</div></td>
 
-                  <td className="p-2 text-center relative">
+                  <td className="px-2 py-2 text-center">
                     <button
-                      onClick={() => setActiveMenuId(activeMenuId === row.id ? null : row.id)}
-                      className="bg-blue-950 text-white px-4 py-1.5 rounded-full text-[9px] font-bold uppercase hover:bg-slate-800 transition-all flex items-center gap-1 mx-auto"
+                      onClick={(e) => openMenu(e, row.uid)}
+                      disabled={openingUid === row.uid}
+                      className="bg-blue-950 text-white px-4 py-1.5 rounded-full text-[9px] font-bold uppercase hover:bg-slate-800 transition-all flex items-center gap-1 mx-auto disabled:opacity-60"
                     >
-                      Action ▼
+                      {openingUid === row.uid ? "Opening..." : "Action ▼"}
                     </button>
-
-                    {activeMenuId === row.id && (
-                      <div className="absolute right-0 mt-2 w-36 bg-white border border-slate-200 shadow-2xl rounded-lg z-[9999] overflow-hidden">
-                        <button onClick={() => handleReopen(row)} className="flex items-center gap-2 w-full px-4 py-2 hover:bg-slate-50 text-left text-[10px] font-bold text-slate-700 border-b">
-                          <RotateCcw size={12} /> REOPEN CASE
-                        </button>
-                        <button
-                          onClick={() => { setShowHistory(row.ref_no); setActiveMenuId(null); }}
-                          className="flex items-center gap-2 w-full px-4 py-2 hover:bg-slate-50 text-left text-[10px] font-bold text-slate-700"
-                        >
-                          <History size={12} /> HISTORY
-                        </button>
-                      </div>
-                    )}
                   </td>
                 </tr>
               ))
             )}
+            {!loading && hasMore && (
+              <tr>
+                <td colSpan={8} className="py-2 text-center text-[11px] text-slate-400 font-medium normal-case">
+                  Showing {visibleCases.length} of {filteredCases.length} — scroll karein, baaki apne aap load hongi
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
+
+      {/* Action menu (fixed — table scroll me kat nahi sakta) */}
+      {menu && menuRow && (
+        <div
+          style={{ position: "fixed", top: menu.top, bottom: menu.bottom, left: menu.left, transform: "translateX(-50%)" }}
+          className="w-36 bg-white border border-slate-200 shadow-2xl rounded-lg z-[9999] overflow-hidden"
+        >
+          <button onClick={() => openCase(menuRow)} className="flex items-center gap-2 w-full px-4 py-2 hover:bg-slate-50 text-left text-[10px] font-bold text-slate-700 border-b">
+            <RotateCcw size={12} /> REOPEN CASE
+          </button>
+          <button
+            onClick={() => { setShowHistory(menuRow.ref_no); setMenu(null); }}
+            className="flex items-center gap-2 w-full px-4 py-2 hover:bg-slate-50 text-left text-[10px] font-bold text-slate-700"
+          >
+            <History size={12} /> HISTORY
+          </button>
+        </div>
+      )}
 
       {/* HistoryModal */}
       {showHistory && (

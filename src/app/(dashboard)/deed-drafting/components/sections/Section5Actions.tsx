@@ -54,10 +54,26 @@ export default function Section5Actions({
           </button>
         )}
 
+        {/* ADMIN ONLY: sirf draft dekhne / print karne ke liye — koi record ya MIS entry save nahi hoti */}
+        {isAdmin && !hasGeneratedDoc && (
+          <button
+            type="submit"
+            name="submitMode"
+            value="view"
+            disabled={isGenerating}
+            title="Draft sirf dekho / print karo — service_records ya mis_records me entry nahi hogi"
+            className="flex-1 sm:flex-none px-4 sm:px-6 py-3 sm:py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition shadow-md disabled:opacity-50 flex items-center justify-center gap-2 uppercase tracking-wider text-center cursor-pointer"
+          >
+            👁️ View / Print Only (No Save)
+          </button>
+        )}
+
         {/* Generate Draft / Pay Button */}
         {!hasGeneratedDoc && (
           <button 
             type="submit" 
+            name="submitMode"
+            value="save"
             disabled={isGenerating}
             className="flex-1 sm:flex-none px-4 sm:px-6 py-3 sm:py-2.5 bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs rounded-xl transition shadow-md disabled:opacity-50 flex items-center justify-center gap-2 uppercase tracking-wider text-center cursor-pointer"
           >

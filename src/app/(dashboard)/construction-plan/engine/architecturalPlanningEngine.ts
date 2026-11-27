@@ -12,7 +12,8 @@ import {
 } from './sectionEngine';
 import { generateWallsFromRooms, generateStructuralColumns } from './cad/cadGeometry';
 import { planWingRooms, findWings } from './lWingPlanner';
-import { buildPlotShapeFit, extendRoomsToPolygon, scanInterval, PlotShapeFit, completeQuadSides, quadFromDims, polygonArea, rectForArea, makeRectFit, lShapeFromDims } from './plotShapeFit';
+import { makeRoom } from './roomPlanner';
+import { buildPlotShapeFit, extendRoomsToPolygon, scanInterval, PlotShapeFit, completeQuadSides, quadFromDims, polygonArea, rectForArea, makeRectFit, lShapeFromDims, makeLFloorFit } from './plotShapeFit';
 import { PlotDimensions, PlotShape, FloorRoom, PlanningMode, ParkingMode, VastuAssessment, VastuDirection } from './planningTypes';
 import { toFiniteNumber, cleanFloorName } from './planningInput';
 import { getRoadOrientation } from './roadOrientation';
@@ -653,6 +654,104 @@ function applyShapeFitToPlan(plan: any, fit: PlotShapeFit, originX: number, orig
         plan.warnings = [...(plan.warnings || []), `L-shape: wing me ${wr.added.join(', ')} banaye gaye.`];
       }
     } catch (e) { console.error('[PLANNING ENGINE] L wing planning failed', e); }
+    // v31: extension jahan tak koi bhi habitable room ka rasta (>= 3.2 ft khuli shared edge) nahi pahunchta (wet stack / services ne edge band kar di)
+    // use banda kamra na bana kar khula court (unbuilt) rakho - warna bandh, bina darwaze ka hissa banta hai
+    try {
+      const core = fit.core;
+      const svcRx = /TOILET|BATH|WC|DUCT|SHAFT|DRESSING|STAIR/i;
+      const courts: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      for (const r of plan.rooms as any[]) {
+        if (!Array.isArray(r.extensions)) continue;
+        const keep: any[] = [];
+        for (const e of r.extensions) {
+          const pts: any[] = e.points || [];
+          if (!pts.length) { keep.push(e); continue; }
+          const xs = pts.map((p: any) => p.x), ys = pts.map((p: any) => p.y);
+          const bx0 = Math.min(...xs), bx1 = Math.max(...xs), by0 = Math.min(...ys), by1 = Math.max(...ys);
+          const vertical = e.side === 'L' || e.side === 'R';
+          const depth = vertical ? bx1 - bx0 : by1 - by0;
+          if (depth < 3) { keep.push(e); continue; }
+          const a = vertical ? by0 : bx0, b = vertical ? by1 : bx1;
+          const edge = e.side === 'L' ? core.x : e.side === 'R' ? core.x + core.w : e.side === 'T' ? core.y : core.y + core.h;
+          // is edge par ke services (blocked intervals)
+          const blocked: Array<[number, number]> = [];
+          for (const q of plan.rooms as any[]) {
+            if (!svcRx.test(String(q.name || ''))) continue;
+            const onEdge = e.side === 'L' ? Math.abs(q.x - edge) < 0.2 : e.side === 'R' ? Math.abs(q.x + q.w - edge) < 0.2 : e.side === 'T' ? Math.abs(q.y - edge) < 0.2 : Math.abs(q.y + q.h - edge) < 0.2;
+            if (onEdge) blocked.push(vertical ? [q.y, q.y + q.h] : [q.x, q.x + q.w]);
+          }
+          // polygon jahan sach me edge se aage jaata hai (wing ke saamne) wahi hissa gino
+          const tr = fit.inner.map((p) => ({ x: p.y, y: p.x }));
+          const extendsAt = (t: number) => {
+            if (e.side === 'L') { const it = scanInterval(fit.inner, t); return !!it && it[0] < edge - 0.3; }
+            if (e.side === 'R') { const it = scanInterval(fit.inner, t); return !!it && it[1] > edge + 0.3; }
+            const it = scanInterval(tr, t);
+            return !!it && (e.side === 'T' ? it[0] < edge - 0.3 : it[1] > edge + 0.3);
+          };
+          let bestFree = 0, run = 0, firstT = Infinity, lastT = -Infinity;
+          for (let t = a; t <= b + 1e-6; t += 0.25) {
+            const tt = Math.min(t, b);
+            const isBlocked = blocked.some(([s0, s1]) => tt > s0 + 0.02 && tt < s1 - 0.02);
+            const ext2 = extendsAt(tt);
+            if (ext2) { firstT = Math.min(firstT, tt); lastT = Math.max(lastT, tt + 0.25); }
+            if (ext2 && !isBlocked) { run += 0.25; bestFree = Math.max(bestFree, run); } else run = 0;
+          }
+          if (bestFree >= 3.2) keep.push(e);
+          else if (isFinite(firstT)) {
+            // court = wing ka asli hissa (polygon ke andar), seam / degenerate points nahi
+            courts.push(vertical ? { x0: bx0, y0: firstT, x1: bx1, y1: Math.min(lastT, by1 + 0.01) } : { x0: firstT, y0: by0, x1: Math.min(lastT, bx1 + 0.01), y1: by1 });
+          }
+        }
+        r.extensions = keep.length ? keep : undefined;
+        if (!r.extensions) delete r.extensions;
+      }
+      if (courts.length) {
+        // overlapping / touching courts ko ek rectangle me jodo
+        const merged: typeof courts = [];
+        for (const c of courts) {
+          const m = merged.find((q) => c.x0 <= q.x1 + 0.1 && c.x1 >= q.x0 - 0.1 && c.y0 <= q.y1 + 0.1 && c.y1 >= q.y0 - 0.1);
+          if (m) { m.x0 = Math.min(m.x0, c.x0); m.y0 = Math.min(m.y0, c.y0); m.x1 = Math.max(m.x1, c.x1); m.y1 = Math.max(m.y1, c.y1); } else merged.push({ ...c });
+        }
+        const inCourt = (x: number, y: number) => merged.some((c) => x >= c.x0 - 0.05 && x <= c.x1 + 0.05 && y >= c.y0 - 0.05 && y <= c.y1 + 0.05);
+        ext.extWalls = (ext.extWalls || []).filter((l: number[]) => !(inCourt(l[0], l[1]) && inCourt(l[2], l[3]) && Math.hypot(l[2] - l[0], l[3] - l[1]) > 0.5 && !(Math.abs(l[0] - core.x) < 0.05 && Math.abs(l[2] - core.x) < 0.05)));
+        merged.forEach((c, i) => {
+          const w = Number((c.x1 - c.x0).toFixed(2)), h = Number((c.y1 - c.y0).toFixed(2));
+          if (w < 4 || h < 4) return;
+          const court: any = makeRoom('OPEN COURT', 300 + i, Number(c.x0.toFixed(2)), Number(c.y0.toFixed(2)), w, h, { isOpen: true, isCourt: true, doors: [], windows: [], furniture: [] });
+          (plan.rooms as any[]).push(court);
+        });
+        plan.warnings = [...(plan.warnings || []), `L-shape: wing ka hissa kisi kamre se juda nahi ban sakta tha (wet stack / services), isliye OPEN COURT (khula) rakha gaya.`];
+      }
+    } catch (e) { /* optional */ }
+
+    // v31: toilet / duct / dressing core ki jis edge par hain, wahan polygon aage (wing / extension) tak jaata ho
+    // to us room ki partition wall chahiye (pehle core edge ko bahar ki wall maan kar skip hoti thi)
+    try {
+      const core = fit.core, inner = fit.inner;
+      const svc = /TOILET|BATH|WC|DUCT|SHAFT|DRESSING/i;
+      const transposed = inner.map((p) => ({ x: p.y, y: p.x }));
+      const walls: number[][] = ext.extWalls || (ext.extWalls = []);
+      const spanWhere = (a: number, b: number, ok: (t: number) => boolean) => {
+        const out: Array<[number, number]> = [];
+        let start: number | null = null;
+        for (let t = a; t <= b + 1e-6; t += 0.25) {
+          const good = ok(Math.min(t, b));
+          if (good && start === null) start = t;
+          if (!good && start !== null) { out.push([start, t]); start = null; }
+        }
+        if (start !== null) out.push([start, b]);
+        return out.filter((s) => s[1] - s[0] > 0.4);
+      };
+      for (const r of plan.rooms as any[]) {
+        if (!svc.test(String(r.name || ''))) continue;
+        const L = Math.abs(r.x - core.x) < 0.2, R = Math.abs(r.x + r.w - (core.x + core.w)) < 0.2;
+        const T = Math.abs(r.y - core.y) < 0.2, B = Math.abs(r.y + r.h - (core.y + core.h)) < 0.2;
+        if (L) for (const [a, b] of spanWhere(r.y + 0.05, r.y + r.h - 0.05, (y) => { const it = scanInterval(inner, y); return !!it && it[0] < core.x - 0.3; })) walls.push([core.x, a, core.x, b]);
+        if (R) for (const [a, b] of spanWhere(r.y + 0.05, r.y + r.h - 0.05, (y) => { const it = scanInterval(inner, y); return !!it && it[1] > core.x + core.w + 0.3; })) walls.push([core.x + core.w, a, core.x + core.w, b]);
+        if (T) for (const [a, b] of spanWhere(r.x + 0.05, r.x + r.w - 0.05, (x) => { const it = scanInterval(transposed, x); return !!it && it[0] < core.y - 0.3; })) walls.push([a, core.y, b, core.y]);
+        if (B) for (const [a, b] of spanWhere(r.x + 0.05, r.x + r.w - 0.05, (x) => { const it = scanInterval(transposed, x); return !!it && it[1] > core.y + core.h + 0.3; })) walls.push([a, core.y + core.h, b, core.y + core.h]);
+      }
+    } catch (e) { /* optional */ }
   } else {
     try { snapStairToWedge(plan, fit); } catch (e) { /* stair snap optional */ }
   }
@@ -796,6 +895,16 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
           : `Specific area ke hisaab se floor rectangular: ${floorFit.width.toFixed(1)}' x ${floorFit.length.toFixed(1)}'.`;
       }
     }
+    // v33: L plot - is floor ke liye user ne APNA L-shape (A, D, E, F) diya
+    if (useFit && shapeFit && lShapeGeo && (input as any).userL && (input as any).lDims) {
+      try {
+        const ld = (input as any).lDims;
+        const lg = lShapeFromDims({ A: ld.A, D: ld.D, E: ld.E, F: ld.F }, String(shape));
+        const lf = lg ? makeLFloorFit(shapeFit, lg) : null;
+        if (lf && lg) { floorFit = lf; rectNote = `Is floor ka apna L-shape (${lg.W}' x ${lg.H}', notch ${lg.notchW}' x ${lg.notchH}') lagaya gaya.`; }
+        else rectNote = `Floor ka L-shape plot ke andar nahi aaya (ya galat dimensions) - poora plot shape liya gaya.`;
+      } catch (e) { /* plot shape */ }
+    }
     let planFootprint = maxFootprint;
     if (useFit && floorFit) {
       width = floorFit.core.w + 2 * floorFit.wall;
@@ -822,7 +931,7 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
 
     // v30: L-shape ground - wing ke door wali wall par stair na aaye
     let avoidWalls: Array<{ wall: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM'; a: number; b: number }> | undefined;
-    if (isGround && lShapeGeo && floorFit && floorFit === shapeFit) {
+    if (isGround && lShapeGeo && floorFit) {
       try {
         avoidWalls = findWings(floorFit).map((w) => {
           const a = w.u0 - (w.side === 'LEFT' || w.side === 'RIGHT' ? floorFit!.core.y : floorFit!.core.x);
@@ -910,7 +1019,7 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
     }
 
     if (useFit && floorFit) {
-      try { applyShapeFitToPlan(plan as any, floorFit, maxFootprint.originX, maxFootprint.originY, !!lShapeGeo, lShapeGeo && floorFit && floorFit === shapeFit ? (isGround ? 'GROUND' : 'UPPER') : null); if (rectNote) (plan as any).warnings = [...((plan as any).warnings || []), rectNote]; }
+      try { applyShapeFitToPlan(plan as any, floorFit, maxFootprint.originX, maxFootprint.originY, !!lShapeGeo, lShapeGeo && floorFit ? (isGround ? 'GROUND' : 'UPPER') : null); if (rectNote) (plan as any).warnings = [...((plan as any).warnings || []), rectNote]; }
       catch (e) { console.error('[PLANNING ENGINE] shape fit failed', e); }
     }
 

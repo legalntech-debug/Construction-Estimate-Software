@@ -447,8 +447,11 @@ export default function SubdivisionPlanPreview() {
     if (!pdf || signMode !== "DIGITAL") return pdf;
     const res = await signPdfOnServer(pdf, refNo);
     if (res.ok) return res.blob;
-    if (res.reason !== "not_configured") {
-      console.warn("[PDF SIGN]", res.detail);
+
+    // Safe narrowing — avoids TS2339 even if TS fails to narrow the SignResult union.
+    const fail = res as { ok: false; reason?: string; detail?: string };
+    if (fail.reason !== "not_configured") {
+      console.warn("[PDF SIGN]", fail.detail);
       alert("⚠️ Digital certificate sign nahi ho paya, PDF bina certificate ke ban gayi hai. Dobara try karein.");
     }
     return pdf;

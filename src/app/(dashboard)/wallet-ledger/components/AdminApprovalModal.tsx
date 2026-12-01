@@ -87,13 +87,15 @@ export default function AdminApprovalModal({
         paymentMode: 'Online Gateway',
       });
       if (!res.ok) {
-        if (res.reason === 'already_processed') {
+        // Safe narrowing — avoids TS2339 even if TS fails to narrow the ApproveResult union
+        const fail = res as { ok: false; reason?: string; message?: string };
+        if (fail.reason === 'already_processed') {
           alert('This request was already approved/processed. The wallet was NOT credited again.');
           onSuccess();
           onClose();
           return;
         }
-        throw new Error(res.message || 'Approval failed');
+        throw new Error(fail.message || 'Approval failed');
       }
 
       alert('Recharge request approved successfully and credited to wallet!');

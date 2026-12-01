@@ -40,12 +40,17 @@ export default function AdminRechargeApproval({
     try {
       // one atomic approval: the credit can happen only ONCE per request (see lib/walletApprove.ts)
       const res = await approveRecharge(req);
+
       if (res.ok) {
         alert(res.warning ? '⚠️ ' + res.warning : 'Recharge approved and user wallet updated successfully!');
-      } else if (res.reason === 'already_processed') {
-        alert('This recharge request was already processed (maybe by another admin / device). The wallet was NOT credited again.');
       } else {
-        alert('Approval failed: ' + (res.message || 'unknown error'));
+        // Safe narrowing: works even if TS fails to narrow the discriminated union
+        const fail = res as { ok: false; reason?: string; message?: string };
+        if (fail.reason === 'already_processed') {
+          alert('This recharge request was already processed (maybe by another admin / device). The wallet was NOT credited again.');
+        } else {
+          alert('Approval failed: ' + (fail.message || 'unknown error'));
+        }
       }
     } finally {
       setBusyId(null);
@@ -160,7 +165,7 @@ export default function AdminRechargeApproval({
             <h2 className="font-bold text-sm text-slate-900 flex items-center gap-2">
               <span>❌</span> Reject Recharge Request
             </h2>
-            
+
             <p className="text-xs text-slate-600">
               User: <strong className="text-slate-800">{selectedReq.user_name || selectedReq.user_email}</strong> (Amount: ₹{selectedReq.amount})<br />
               UTR: <span className="font-mono">{selectedReq.utr_no}</span>
@@ -234,7 +239,7 @@ export default function AdminRechargeApproval({
             <h2 className="font-bold text-sm text-slate-900 flex items-center gap-2">
               <span>↩️</span> Send Back Request for Correction
             </h2>
-            
+
             <p className="text-xs text-slate-600">
               User: <strong className="text-slate-800">{selectedReq.user_name || selectedReq.user_email}</strong> (Amount: ₹{selectedReq.amount})<br />
               UTR: <span className="font-mono">{selectedReq.utr_no}</span>

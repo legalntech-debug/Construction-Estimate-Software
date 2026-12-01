@@ -88,7 +88,8 @@ export default function SubdivisionClientDetails({
         <div className="col-span-1 sm:col-span-2">
           <label className="font-bold block text-xs sm:text-lg">CASE TYPE</label>
           <select value={caseType} onChange={(e) => setCaseType(e.target.value)} className={inputBase}>
-            <option value={caseType}>{caseType}</option>
+            <option value="SUBDIVISION PLAN">SUBDIVISION</option>
+            <option value="LAYOUT PLAN">LAYOUT</option>
           </select>
         </div>
 

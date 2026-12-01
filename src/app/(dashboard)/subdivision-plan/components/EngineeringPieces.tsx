@@ -111,6 +111,19 @@ export default function EngineeringPieces({
           );
         }
 
+        /* ---------- very small piece (big plots with many plots): number only ---------- */
+        if (isPlot && (wPx < 22 || hPx < 16)) {
+          const tf = clamp(Math.min(wPx, hPx) / 2.2, 1.2, 4);
+          return (
+            <g key={pc.id} onClick={() => onPieceClick?.(pc.id)} style={{ cursor: onPieceClick ? "pointer" : "default" }}>
+              {outline}
+              <text x={cx} y={cy} dy="0.35em" textAnchor="middle" fontSize={tf} fontWeight={800} fill={INK}>
+                {pc.number}
+              </text>
+            </g>
+          );
+        }
+
         /* ---------- full drawing ---------- */
         const f = clamp(Math.min(wPx, hPx) / 9, 3.6, 7);
         // Hatched pieces (open land / road / passage) stay clean: no inner dimension lines
@@ -213,8 +226,8 @@ export default function EngineeringPieces({
             {outline}
             {showDims && (
               <>
-                <DimH x1={minX + 1.5} x2={maxX - 1.5} y={minY + off} text={fmtDim(pc.bbox.w, unit)} size={f * 0.95} />
-                <DimV x={minX + off} y1={minY + off + 2} y2={maxY - 1.5} text={fmtDim(pc.bbox.h, unit)} size={f * 0.95} textSide="right" />
+                <DimH x1={minX} x2={maxX} y={minY + off} text={fmtDim(pc.bbox.w, unit)} size={f * 0.95} />
+                <DimV x={minX + off} y1={minY} y2={maxY} text={fmtDim(pc.bbox.h, unit)} size={f * 0.95} textSide="right" />
               </>
             )}
             {edges}

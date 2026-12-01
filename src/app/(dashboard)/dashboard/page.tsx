@@ -5,6 +5,8 @@ import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import ApprovalNotificationBell from './components/ApprovalNotificationBell';
+import { useRechargeAlerts } from './lib/useRechargeAlerts';
+import { syncWalletBalance } from '@/lib/walletBalance';
 import { BarChart3, LayoutDashboard, Send } from 'lucide-react';
 
 // ✅ Analytics Components
@@ -29,7 +31,7 @@ const FyComparisonChart = lazy(() => import('./components/FyComparisonChart'));
 // If a column is missing in the DB, the query automatically falls back to select('*').
 const MIS_COLS = 'id, ref_no, customer_name, client_name, representative, case_type, fee_standard, user_payment, status, created_date, user_id';
 const EST_COLS = 'id, ref_no, customer_name, client_name, representative, estimate_type, fee_standard, user_payment, status, created_at, user_id';
-const SVC_COLS = 'id, ref_no, customer_name, client_name, representative, case_type, deed_type, fee_standard, gateway_fee, user_payment, user_service_fee, status, payment_status, created_at, user_id, state_name, city_district, razorpay_payment_id, buyers:form_snapshot->buyers';
+const SVC_COLS = 'id, ref_no, customer_name, client_name, representative, case_type, deed_type, fee_standard, gateway_fee, user_payment, user_service_fee, status, payment_status, created_at, user_id, state_name, city_district, razorpay_payment_id';
 
 // A column that does not exist in the DB is dropped from the list and the query is retried
 // (instead of a full select('*')). The resulting column list is remembered for the session.
@@ -237,12 +239,16 @@ export default function DashboardPage() {
 
         // Show the cache immediately (this user's only) - no waiting for the network
         const cacheKey = `${CACHE_PREFIX}${user.id}`;
+        let cachedIsAdmin: boolean | null = null;
+        // The profile request starts NOW; the data requests (below) start at the same time when the cache
+        // already knows the role (before: profile first, then data = one full round trip of waiting)
+        const profilePromise = supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
         try {
           const raw = sessionStorage.getItem(cacheKey);
           if (raw) {
             const c = JSON.parse(raw);
             if (Array.isArray(c.list)) {
-              if (c.userData) setUserData(c.userData);
+              if (c.userData) { setUserData(c.userData); cachedIsAdmin = !!c.userData.isAdmin; }
               setEstimateList(c.list);
               setTotalRegisteredUsers(c.totalUsers || 0);
               setRechargeRequests(c.recharges || []);
@@ -251,11 +257,25 @@ export default function DashboardPage() {
           }
         } catch {}
 
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', user.id)
-          .maybeSingle();
+        const mineFor = (admin: boolean) => (q: any) => (admin ? q : q.eq('user_id', user!.id));
+        const runQueries = (admin: boolean) => {
+          const mine = mineFor(admin);
+          return Promise.all([
+            admin
+              ? Promise.resolve({ data: null })
+              : supabase.from('partner_profiles').select('partner_id, approval_status').eq('user_id', user!.id).maybeSingle(),
+            queryWithFallback('mis_records', MIS_COLS, (q) => mine(q.order('created_date', { ascending: false }))),
+            queryWithFallback('estimates', EST_COLS, (q) => mine(q.order('created_at', { ascending: false }))),
+            queryWithFallback('service_records', SVC_COLS, (q) => mine(q.order('created_at', { ascending: false }))),
+            // The admin only needs PENDING recharge requests
+            admin
+              ? supabase.from('wallet_recharges').select('*').eq('status', 'PENDING').order('created_at', { ascending: false })
+              : supabase.from('wallet_recharges').select('*').eq('user_id', user!.id).order('created_at', { ascending: false }),
+          ]);
+        };
+        let queriesPromise = cachedIsAdmin !== null ? runQueries(cachedIsAdmin) : null;
+
+        const { data: profile } = await profilePromise;
 
         const userEmail = user.email || '';
         const roleStr = (profile?.role || '').toLowerCase();
@@ -290,25 +310,9 @@ export default function DashboardPage() {
         };
         setUserData(nextUserData);
 
-        // All remaining queries run in PARALLEL (they used to run one after another)
         console.log(`[dashboard] auth+profile: ${Math.round(performance.now() - tStart)}ms`);
-        const mine = (q: any) => (isAdmin ? q : q.eq('user_id', user!.id));
-        const [partnerRes, profilesRes, misRes, estRes, svcRes, rechargeRes] = await Promise.all([
-          isAdmin
-            ? Promise.resolve({ data: null })
-            : supabase.from('partner_profiles').select('partner_id, approval_status').eq('user_id', user.id).maybeSingle(),
-          // All user profiles are needed by the admin only (state mapping + total users)
-          isAdmin
-            ? supabase.from('profiles').select('id, state, city', { count: 'exact' })
-            : Promise.resolve({ data: null, count: null }),
-          queryWithFallback('mis_records', MIS_COLS, (q) => mine(q.order('created_date', { ascending: false }))),
-          queryWithFallback('estimates', EST_COLS, (q) => mine(q.order('created_at', { ascending: false }))),
-          queryWithFallback('service_records', SVC_COLS, (q) => mine(q.order('created_at', { ascending: false }))),
-          // The admin only needs PENDING recharge requests
-          isAdmin
-            ? supabase.from('wallet_recharges').select('*').eq('status', 'PENDING').order('created_at', { ascending: false })
-            : supabase.from('wallet_recharges').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-        ]);
+        if (!queriesPromise || cachedIsAdmin !== isAdmin) queriesPromise = runQueries(isAdmin);
+        const [partnerRes, misRes, estRes, svcRes, rechargeRes] = await queriesPromise;
 
         // PARTNER PROMO
         try {
@@ -322,22 +326,11 @@ export default function DashboardPage() {
         } catch (err) { console.error(err); }
         setPromoChecked(true);
 
-        // State / city mapping (user_id -> state)
+        // State / city mapping (user_id -> state). The admin's all-users map is loaded AFTER the first paint (below).
         const profileStateMap = new Map<string, string>();
         const profileCityMap = new Map<string, string>();
-        if (isAdmin) {
-          const profilesData: any[] = (profilesRes as any).data || [];
-          profilesData.forEach((p: any) => {
-            if (p.id) {
-              profileStateMap.set(p.id, p.state || 'Unknown');
-              profileCityMap.set(p.id, p.city || 'Unknown');
-            }
-          });
-          setTotalRegisteredUsers((profilesRes as any).count ?? profilesData.length);
-        } else {
-          profileStateMap.set(user.id, profile?.state || 'Unknown');
-          profileCityMap.set(user.id, profile?.city || 'Unknown');
-        }
+        profileStateMap.set(user.id, profile?.state || 'Unknown');
+        profileCityMap.set(user.id, profile?.city || 'Unknown');
 
         /* ---------- MIS_RECORDS (PRIMARY) ---------- */
         if (misRes.error) console.error('MIS fetch error:', misRes.error);
@@ -401,6 +394,7 @@ export default function DashboardPage() {
           return {
             ...item,
             id: item.id || item.ref_no,
+            _needsName: !item.customer_name,
             source_table: 'service_records' as const,
             record_category: 'SERVICE' as const,
             customer_name: extractedName || item.client_name || 'N/A',
@@ -423,16 +417,63 @@ export default function DashboardPage() {
         combined.sort((a, b) => new Date(b.created_date).getTime() - new Date(a.created_date).getTime());
 
         console.log(`[dashboard] TOTAL load: ${Math.round(performance.now() - tStart)}ms`);
+        let latestList = combined;
+        let latestUsers = 0;
+        const recharges = rechargeRes.data || [];
+        const saveCache = () => {
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify({ userData: nextUserData, list: latestList, totalUsers: latestUsers, recharges }));
+          } catch {} // ignore if storage is full
+        };
         setEstimateList(combined);
         if (rechargeRes.data) setRechargeRequests(rechargeRes.data);
-        try {
-          sessionStorage.setItem(cacheKey, JSON.stringify({
-            userData: nextUserData,
-            list: combined,
-            totalUsers: isAdmin ? ((profilesRes as any).count ?? 0) : 0,
-            recharges: rechargeRes.data || [],
-          }));
-        } catch {} // ignore if storage is full
+        setDataLoading(false);   // the table is visible NOW; the rest below happens in the background
+
+        // ── background 0: make the wallet balance equal to the ledger (it was only corrected when the ledger page was opened)
+        (async () => {
+          const k = `wallet_sync_${user!.id}`;
+          try { if (Date.now() - Number(sessionStorage.getItem(k) || 0) < 5 * 60 * 1000) return; } catch {}
+          const bal = await syncWalletBalance(supabase, user!.id);
+          if (bal === null) return;
+          try { sessionStorage.setItem(k, String(Date.now())); } catch {}
+          setUserData((prev: any) => ({ ...prev, wallet: bal }));
+        })().catch(() => {});
+        saveCache();
+
+        // ── background 1: customer name for service rows that have none (used to be a JSON extraction of
+        //    form_snapshot for EVERY row inside the main query = the slowest part of the page)
+        const needName = formattedServices.filter((r: any) => r._needsName).map((r: any) => r.id).filter(Boolean);
+        if (needName.length) {
+          (async () => {
+            const names = new Map<string, string>();
+            for (let i = 0; i < needName.length; i += 60) {
+              const { data } = await supabase.from('service_records').select('id, buyers:form_snapshot->buyers').in('id', needName.slice(i, i + 60));
+              (data || []).forEach((r: any) => { const n = Array.isArray(r.buyers) ? r.buyers[0]?.name : null; if (n) names.set(String(r.id), n); });
+            }
+            if (!names.size) return;
+            latestList = latestList.map((r: any) => (r.source_table === 'service_records' && names.has(String(r.id)) ? { ...r, customer_name: names.get(String(r.id)) } : r));
+            setEstimateList(latestList);
+            saveCache();
+          })().catch(() => {});
+        }
+
+        // ── background 2 (admin): all users -> state/city for analytics + total users count
+        if (isAdmin) {
+          (async () => {
+            const { data, count } = await supabase.from('profiles').select('id, state, city', { count: 'exact' });
+            const sm = new Map<string, string>(); const cm = new Map<string, string>();
+            (data || []).forEach((p: any) => { if (p.id) { sm.set(p.id, p.state || 'Unknown'); cm.set(p.id, p.city || 'Unknown'); } });
+            latestUsers = count ?? (data || []).length;
+            setTotalRegisteredUsers(latestUsers);
+            latestList = latestList.map((r: any) => ({
+              ...r,
+              state: r.state_name || sm.get(r.user_id) || r.state || 'Unknown',
+              city: r.city_district || cm.get(r.user_id) || r.city || 'Unknown',
+            }));
+            setEstimateList(latestList);
+            saveCache();
+          })().catch(() => {});
+        }
       } catch (err) {
         console.error('[dashboard] load error:', err);
       } finally {
@@ -449,6 +490,12 @@ export default function DashboardPage() {
     const { data } = await q;
     if (data) setRechargeRequests(data);
   };
+
+  // Admin: sound + system notification (desktop & mobile) the moment a user submits a recharge request
+  const { permission: alertPermission, enable: enableAlerts } = useRechargeAlerts(
+    userData.isAdmin && !!userData.uuid,
+    () => fetchRecharges(userData.uuid, true)
+  );
 
   const currentDate = new Date();
   const isPremiumUser = (userData.planType || '').toUpperCase().includes('PREMIUM');
@@ -664,6 +711,15 @@ export default function DashboardPage() {
 
         {/* RIGHT: Bell + Notification + Help + Profile (never shrinks, always visible) */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          {userData.isAdmin && alertPermission !== 'granted' && alertPermission !== 'unsupported' && (
+            <button
+              onClick={enableAlerts}
+              title="Get a sound + phone/laptop notification when a user requests a recharge"
+              className="px-2.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-[10px] sm:text-xs font-black uppercase tracking-wide shadow animate-pulse cursor-pointer shrink-0"
+            >
+              🔔 Enable Alerts
+            </button>
+          )}
           {userData.isApprover && <ApprovalNotificationBell />}
 
           {/* Notification - hidden on mobile for Admin / CEO / Co-Partner, visible for everyone else */}

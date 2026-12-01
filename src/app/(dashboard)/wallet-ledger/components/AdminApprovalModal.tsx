@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { approveRecharge } from '@/lib/walletApprove';
 
 interface AdminApprovalModalProps {
   selectedRequest: any;
@@ -78,48 +79,22 @@ export default function AdminApprovalModal({
         return;
       }
 
-      // 1. Update wallet_recharges status to APPROVED
-      const { error: updateErr } = await supabaseClient
-        .from('wallet_recharges')
-        .update({
-          status: 'APPROVED',
-          utr_no: utrNo || selectedRequest.utr_no,
-        })
-        .eq('id', selectedRequest.id);
-
-      if (updateErr) throw updateErr;
-
-      // 2. Fetch current wallet balance of target user
-      const { data: targetUser } = await supabaseClient
-        .from('profiles')
-        .select('wallet_balance')
-        .eq('id', selectedRequest.user_id)
-        .maybeSingle();
-
-      const currentBalance = Number(targetUser?.wallet_balance || 0);
-      const newBalance = currentBalance + Number(selectedRequest.amount);
-
-      // 3. Update user profile wallet balance (+ CREDIT)
-      const { error: profileErr } = await supabaseClient
-        .from('profiles')
-        .update({ wallet_balance: newBalance })
-        .eq('id', selectedRequest.user_id);
-
-      if (profileErr) throw profileErr;
-
-      // 4. Insert CREDIT transaction into wallet_transactions (Passbook/Ledger table me dikhne ke liye)
-      const { error: txErr } = await supabaseClient.from('wallet_transactions').insert({
-        user_id: selectedRequest.user_id,
-        amount: Number(selectedRequest.amount),
-        type: 'CREDIT',
-        ref_no: utrNo || selectedRequest.utr_no || `RCG-${selectedRequest.id.slice(0, 6)}`,
-        customer_name: selectedRequest.user_name || 'Wallet Recharge Approved',
-        case_type: 'Wallet Recharge',
-        payment_mode: 'Online Gateway',
-        balance_after: newBalance,
+      // One atomic approval (credit can happen only once per request) — see src/lib/walletApprove.ts
+      const res = await approveRecharge(selectedRequest, {
+        utrNo: utrNo || selectedRequest.utr_no,
+        customerName: selectedRequest.user_name || 'Wallet Recharge Approved',
+        caseType: 'Wallet Recharge',
+        paymentMode: 'Online Gateway',
       });
-
-      if (txErr) throw txErr;
+      if (!res.ok) {
+        if (res.reason === 'already_processed') {
+          alert('This request was already approved/processed. The wallet was NOT credited again.');
+          onSuccess();
+          onClose();
+          return;
+        }
+        throw new Error(res.message || 'Approval failed');
+      }
 
       alert('Recharge request approved successfully and credited to wallet!');
       onSuccess();

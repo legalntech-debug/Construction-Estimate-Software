@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState } from "react";
-import type { PieceInfo } from "../subdivisionTypes";
+import type { PieceInfo, Pt } from "../subdivisionTypes";
 import SubdivisionSketch from "./SubdivisionSketch";
 import CadViewModal from "./CadViewModal";
 import type { Unit } from "./drawingKit";
+import { useCadWorkspace } from "./cadWorkspace";
 
 /* =========================================================
    CAD PREVIEW CARD
@@ -20,6 +21,8 @@ interface CadPreviewCardProps {
   pieces: PieceInfo[];
   unit: Unit;
   selectedPieceId?: string | null;
+  /** Real boundary of an irregular plot. */
+  outline?: Pt[] | null;
   idPrefix: string;
   plotArea: number;
   allocatedArea: number;
@@ -32,12 +35,18 @@ export default function CadPreviewCard({
   pieces,
   unit,
   selectedPieceId = null,
+  outline = null,
   idPrefix,
   plotArea,
   allocatedArea,
   balanceArea,
 }: CadPreviewCardProps) {
   const [open, setOpen] = useState(false);
+  const ws = useCadWorkspace();
+  // inside the CAD workspace the big drawing already IS the preview
+  if (ws.inCad) return null;
+  // otherwise open the workspace (drawing + editor) when the form provides it
+  const openCad = () => (ws.open ? ws.open() : setOpen(true));
   const areaU = unit === "FEET" ? "SQ.FT" : "SQ.M";
   const plots = pieces.filter((p) => p.kind === "PLOT").length;
 
@@ -58,12 +67,12 @@ export default function CadPreviewCard({
         <div className="p-3 flex flex-col sm:flex-row lg:flex-col gap-3">
           <button
             type="button"
-            onClick={() => setOpen(true)}
+            onClick={openCad}
             className="block border border-black bg-white cursor-pointer sm:w-48 lg:w-full max-w-full self-center"
             aria-label="Open CAD view"
             title="Open CAD view"
           >
-            <SubdivisionSketch plotW={plotW} plotD={plotD} pieces={pieces} unit={unit} variant="thumb" idPrefix={`${idPrefix}-thumb`} selectedPieceId={selectedPieceId} />
+            <SubdivisionSketch plotW={plotW} plotD={plotD} pieces={pieces} unit={unit} variant="thumb" idPrefix={`${idPrefix}-thumb`} selectedPieceId={selectedPieceId} outline={outline} />
           </button>
 
           <div className="flex-1 min-w-0 text-xs font-bold space-y-1">
@@ -74,7 +83,7 @@ export default function CadPreviewCard({
             </div>
             <button
               type="button"
-              onClick={() => setOpen(true)}
+              onClick={openCad}
               className="mt-2 w-full border-2 border-black bg-black text-white hover:bg-white hover:text-black px-3 py-2 text-xs font-black cursor-pointer transition"
             >
               🖥 OPEN CAD VIEW
@@ -90,7 +99,7 @@ export default function CadPreviewCard({
         aspect={aspect}
         status={`PLOT ${plotW.toFixed(2)} × ${plotD.toFixed(2)} ${unit === "FEET" ? "FT" : "M"} · ${plots} PLOTS · ${pieces.length} PIECES`}
       >
-        <SubdivisionSketch plotW={plotW} plotD={plotD} pieces={pieces} unit={unit} idPrefix={`${idPrefix}-cad`} selectedPieceId={selectedPieceId} />
+        <SubdivisionSketch plotW={plotW} plotD={plotD} pieces={pieces} unit={unit} idPrefix={`${idPrefix}-cad`} selectedPieceId={selectedPieceId} outline={outline} />
       </CadViewModal>
     </>
   );

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { approveRecharge } from '@/lib/walletApprove';
 
 interface AdminRechargeApprovalProps {
   isAdmin: boolean;
@@ -15,6 +16,9 @@ export default function AdminRechargeApproval({
   onRefresh
 }: AdminRechargeApprovalProps) {
   const pendingRequests = rechargeRequests.filter(r => r.status === 'PENDING');
+
+  // Request currently being processed (blocks double clicks)
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   // Modal states
   const [selectedReq, setSelectedReq] = useState<any | null>(null);
@@ -30,44 +34,22 @@ export default function AdminRechargeApproval({
     return null;
   }
 
-  const handleAdminApproveRecharge = async (reqId: string, targetUserId: string, reqAmount: number) => {
+  const handleAdminApproveRecharge = async (req: any) => {
+    if (busyId) return;
+    setBusyId(String(req.id));
     try {
-      const { error: updateErr } = await supabase
-        .from('wallet_recharges')
-        .update({ status: 'APPROVED', admin_remark: null })
-        .eq('id', reqId);
-      if (updateErr) throw updateErr;
-
-      const { data: targetProfile } = await supabase
-        .from('profiles')
-        .select('wallet_balance')
-        .eq('id', targetUserId)
-        .maybeSingle();
-
-      const currentWallet = Number(targetProfile?.wallet_balance || 0);
-      const newBalance = currentWallet + Number(reqAmount);
-
-      const { error: profileErr } = await supabase
-        .from('profiles')
-        .update({ wallet_balance: newBalance })
-        .eq('id', targetUserId);
-      if (profileErr) throw profileErr;
-
-      await supabase.from('wallet_transactions').insert({
-        user_id: targetUserId,
-        amount: Number(reqAmount),
-        type: 'CREDIT',
-        ref_no: `TOPUP-${Date.now().toString().slice(-6)}`,
-        customer_name: 'Admin Topup',
-        case_type: 'Wallet Recharge Approved',
-        payment_mode: 'Admin Approval',
-        balance_after: newBalance
-      });
-
-      alert('Recharge approved and user wallet updated successfully!');
-      onRefresh();
-    } catch (err: any) {
-      alert('Approval failed: ' + (err.message || err));
+      // one atomic approval: the credit can happen only ONCE per request (see lib/walletApprove.ts)
+      const res = await approveRecharge(req);
+      if (res.ok) {
+        alert(res.warning ? '⚠️ ' + res.warning : 'Recharge approved and user wallet updated successfully!');
+      } else if (res.reason === 'already_processed') {
+        alert('This recharge request was already processed (maybe by another admin / device). The wallet was NOT credited again.');
+      } else {
+        alert('Approval failed: ' + (res.message || 'unknown error'));
+      }
+    } finally {
+      setBusyId(null);
+      onRefresh(); // always reload: removes the request from every list
     }
   };
 
@@ -144,10 +126,11 @@ export default function AdminRechargeApproval({
             <div className="flex gap-2 w-full sm:w-auto justify-end flex-wrap">
               <button
                 type="button"
-                onClick={() => handleAdminApproveRecharge(req.id, req.user_id, req.amount)}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold px-3 py-1.5 rounded-lg text-xs shadow uppercase transition cursor-pointer"
+                onClick={() => handleAdminApproveRecharge(req)}
+                disabled={!!busyId}
+                className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold px-3 py-1.5 rounded-lg text-xs shadow uppercase transition cursor-pointer"
               >
-                Approve
+                {busyId === String(req.id) ? 'Approving...' : 'Approve'}
               </button>
 
               <button

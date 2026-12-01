@@ -3,13 +3,18 @@
 import React, { useMemo } from "react";
 import SubdivisionSketch from "./SubdivisionSketch";
 import CadPreviewCard from "./CadPreviewCard";
+import BandsLayoutEditor from "./BandsLayoutEditor";
 import {
+  ManualConfig,
+  OutlineLike,
   TEMPLATE_META,
   TemplateConfig,
   TemplateId,
   autoFillTemplatePieces,
-  buildTemplatePieces,
+  bandsTemplateFromPieces,
+  buildTemplateResult,
   checkLayout,
+  manualFromPieces,
   defaultTemplateConfig,
   getTemplateMeta,
   slotGroupLabel,
@@ -31,32 +36,57 @@ interface TemplateLayoutEditorProps {
   plotW: number;
   plotD: number;
   unit: "FEET" | "METERS";
+  /** Real boundary of an irregular plot: every pattern is built on the bounding box and trimmed to it. */
+  outline?: OutlineLike | null;
+  /** Called when the layout cannot be shown as rows + roads (it is handed over as free pieces instead). */
+  onSwitchToManual?: (m: ManualConfig) => void;
 }
 
 const clampInt = (v: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(Number(v) || min)));
 
-export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, unit }: TemplateLayoutEditorProps) {
+export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, unit, outline = null, onSwitchToManual }: TemplateLayoutEditorProps) {
   const u = unit === "FEET" ? "ft" : "m";
   const areaU = unit === "FEET" ? "SQ.FT" : "SQ.M";
   const meta = getTemplateMeta(value.id);
   const slots = templateSlotCount(value);
 
-  const pieces = useMemo(() => buildTemplatePieces(plotW, plotD, value, unit), [plotW, plotD, value, unit]);
-  const check = useMemo(() => checkLayout(plotW, plotD, pieces, unit), [plotW, plotD, pieces, unit]);
+  const build = useMemo(() => buildTemplateResult(plotW, plotD, value, unit, outline), [plotW, plotD, value, unit, outline]);
+  const pieces = build.pieces;
+  const check = useMemo(() => checkLayout(plotW, plotD, pieces, unit, outline), [plotW, plotD, pieces, unit, outline]);
 
   // Small pictures of every pattern (drawn on a fixed sample plot)
   const thumbs = useMemo(
     () =>
       TEMPLATE_META.map((t) => ({
         id: t.id,
-        pieces: buildTemplatePieces(60, 40, defaultTemplateConfig(60, 40, t.id, "FEET"), "FEET"),
+        pieces: buildTemplateResult(60, 40, defaultTemplateConfig(60, 40, t.id, "FEET"), "FEET", null).pieces,
       })),
     []
   );
 
   const selectTemplate = (id: TemplateId) => {
     if (id === value.id) return;
+    if (value.id === "BANDS" && !window.confirm("Changing the pattern replaces your rows and roads. Continue?")) return;
+    // Rows + roads can start from the layout that is already on screen (names and sizes are kept)
+    if (id === "BANDS") {
+      const converted = bandsTemplateFromPieces(buildTemplateResult(plotW, plotD, value, unit, null).pieces, plotW, plotD, unit);
+      if (converted) {
+        onChange({ ...converted, gapFt: value.gapFt, side: value.side });
+        return;
+      }
+    }
     onChange(defaultTemplateConfig(plotW, plotD, id, unit, { gapFt: value.gapFt, side: value.side }));
+  };
+
+  // Open the current pattern in the unlimited editor (more rows, more plots, roads, gardens ...)
+  const customise = () => {
+    const ready = buildTemplateResult(plotW, plotD, value, unit, null).pieces;
+    const converted = bandsTemplateFromPieces(ready, plotW, plotD, unit);
+    if (converted) {
+      onChange({ ...converted, gapFt: value.gapFt, side: value.side });
+    } else if (onSwitchToManual) {
+      onSwitchToManual(manualFromPieces(ready));
+    }
   };
 
   // Changing a count changes which row each piece belongs to, so sizes are re-filled (labels are kept)
@@ -103,8 +133,30 @@ export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, un
             );
           })}
         </div>
+        {value.id !== "BANDS" && (
+          <div className="mt-3 border-2 border-dashed border-black bg-gray-50 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[11px] font-bold leading-snug">
+              Need more plots, more rows, a road between rows, a garden or different sizes?
+              <br />
+              Open this pattern in the <span className="underline">ROWS + ROADS editor</span> — your sizes and names are kept.
+            </div>
+            <button
+              type="button"
+              onClick={customise}
+              className="border-2 border-black bg-black text-white hover:bg-white hover:text-black px-3 py-2 text-xs font-black cursor-pointer transition"
+            >
+              ✚ ADD MORE ROWS / PLOTS / ROADS
+            </button>
+          </div>
+        )}
       </div>
 
+      {value.id === "BANDS" ? (
+        <div className="-mx-4 -mb-4 border-t-2 border-black">
+          <BandsLayoutEditor value={value} onChange={onChange} plotW={plotW} plotD={plotD} unit={unit} outline={outline} />
+        </div>
+      ) : (
+      <>
       {/* STEP 2 — pattern settings */}
       <div>
         <div className="font-black text-sm mb-2">STEP 2 — PATTERN SETTINGS</div>
@@ -309,9 +361,9 @@ export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, un
               })}
             </div>
 
-            {check.issues.length > 0 ? (
+            {check.issues.length > 0 || build.issues.length > 0 ? (
               <ul className="mt-3 border-2 border-black bg-gray-100 p-3 text-xs font-bold space-y-1">
-                {check.issues.map((m, i) => (
+                {[...build.issues, ...check.issues].map((m, i) => (
                   <li key={i}>⚠ {m}</li>
                 ))}
               </ul>
@@ -327,6 +379,7 @@ export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, un
               pieces={pieces}
               unit={unit}
               idPrefix="tpl-live"
+              outline={outline?.polygon}
               plotArea={check.plotArea}
               allocatedArea={check.allocatedArea}
               balanceArea={check.balanceArea}
@@ -334,6 +387,8 @@ export default function TemplateLayoutEditor({ value, onChange, plotW, plotD, un
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

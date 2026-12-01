@@ -8,6 +8,7 @@ import {
   ManualPieceDef,
   ManualShape,
   NotchCorner,
+  OutlineLike,
   buildManualPieces,
   checkLayout,
   newManualPiece,
@@ -27,6 +28,7 @@ interface ManualLayoutEditorProps {
   plotW: number;
   plotD: number;
   unit: "FEET" | "METERS";
+  outline?: OutlineLike | null;
 }
 
 const SHAPES: { id: ManualShape; label: string }[] = [
@@ -52,14 +54,14 @@ function NumField({ label, value, onChange, step = 0.5 }: { label: string; value
   );
 }
 
-export default function ManualLayoutEditor({ value, onChange, plotW, plotD, unit }: ManualLayoutEditorProps) {
+export default function ManualLayoutEditor({ value, onChange, plotW, plotD, unit, outline = null }: ManualLayoutEditorProps) {
   const u = unit === "FEET" ? "ft" : "m";
   const areaU = unit === "FEET" ? "SQ.FT" : "SQ.M";
   const list = value.pieces || [];
   const [selected, setSelected] = useState<string | null>(null);
 
   const pieces = useMemo(() => buildManualPieces(value, unit), [value, unit]);
-  const check = useMemo(() => checkLayout(plotW, plotD, pieces, unit), [plotW, plotD, pieces, unit]);
+  const check = useMemo(() => checkLayout(plotW, plotD, pieces, unit, outline), [plotW, plotD, pieces, unit, outline]);
 
   const setList = (next: ManualPieceDef[]) => onChange({ ...value, pieces: next });
   const update = (uid: string, patch: Partial<ManualPieceDef>) => setList(list.map((p) => (p.uid === uid ? { ...p, ...patch } : p)));
@@ -314,6 +316,7 @@ export default function ManualLayoutEditor({ value, onChange, plotW, plotD, unit
             pieces={pieces}
             unit={unit}
             idPrefix="man-live"
+            outline={outline?.polygon}
             selectedPieceId={selected}
             plotArea={check.plotArea}
             allocatedArea={check.allocatedArea}

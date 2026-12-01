@@ -1,5 +1,7 @@
 "use client";
 
+import { signPdfOnServer } from "./signPdfClient";
+import { useClearOnLeave } from "../subdivision-plan/useClearOnLeave";
 import React, { useEffect, useState, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { QRCodeSVG } from "qrcode.react";
@@ -7,311 +9,15 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 
 import PaymentGateway from "./components/PaymentGateway";
-import { buildPlanPdf, downloadBlob } from "../construction-plan-preview/planPdf";
+import { buildPlanPdf, downloadBlob, sharePdf } from "../construction-plan-preview/planPdf";
 import SubdivisionCanvas from "../subdivision-plan/components/SubdivisionCanvas";
 import CadViewModal from "../subdivision-plan/components/CadViewModal";
-import { generateCustomLayoutPieces } from "../subdivision-plan/subdivisionLayouts";
-
-/* =========================================================
-   AUTO-GENERATE PIECES from input form config
-   ---------------------------------------------------------
-   Supported modes:
-     - SIMPLE (EQUAL / CUSTOM)
-     - CORNER (grid split)
-     - WITH_ROAD (road cut + pieces)
-     - CUSTOM_GRID (rows × columns)
-     - TEMPLATE (layout pattern + piece sizes)
-     - MANUAL (hand-built shapes)
-========================================================= */
-function generatePiecesFromConfig(dimA: number, dimC: number, config: any, unit: "FEET" | "METERS" = "FEET") {
-  if (!config) return [];
-  const mode = config.mode || "SIMPLE";
-  const pieces: any[] = [];
-
-  // TEMPLATE / MANUAL layouts are built by the shared layout module
-  if (mode === "TEMPLATE" || mode === "MANUAL") {
-    return generateCustomLayoutPieces(dimA, dimC, config, unit);
-  }
-
-  // ═══════════════════════════════════════════════════
-  // MODE 1: SIMPLE (EQUAL / CUSTOM)
-  // ═══════════════════════════════════════════════════
-  if (mode === "SIMPLE") {
-    const { count, direction, splitBy, customPieces } = config;
-
-    // ─── CUSTOM sizes ───
-    if (splitBy === "CUSTOM" && Array.isArray(customPieces) && customPieces.length > 0) {
-      let cursor = 0;
-      for (let i = 0; i < customPieces.length; i++) {
-        const cp = customPieces[i];
-        const w = Number(cp.widthFt) || 0;
-        const d = Number(cp.depthFt) || 0;
-
-        let polygon: any = [];
-        let bboxW = 0, bboxH = 0;
-
-        if (direction === "HORIZONTAL") {
-          polygon = [
-            { x: 0, y: cursor },
-            { x: dimA, y: cursor },
-            { x: dimA, y: cursor + d },
-            { x: 0, y: cursor + d },
-          ];
-          bboxW = dimA; bboxH = d;
-          cursor += d;
-        } else {
-          polygon = [
-            { x: cursor, y: 0 },
-            { x: cursor + w, y: 0 },
-            { x: cursor + w, y: dimC },
-            { x: cursor, y: dimC },
-          ];
-          bboxW = w; bboxH = dimC;
-          cursor += w;
-        }
-
-        pieces.push({
-          id: `p${i + 1}`,
-          label: (cp.label || `PLOT ${i + 1}`).toUpperCase(),
-          kind: "PLOT",
-          number: i + 1,
-          area: bboxW * bboxH,
-          polygon,
-          bbox: {
-            minX: polygon[0].x, minY: polygon[0].y,
-            maxX: polygon[2].x, maxY: polygon[2].y,
-            w: bboxW, h: bboxH,
-          },
-          isRect: true,
-          centroid: {
-            x: (polygon[0].x + polygon[2].x) / 2,
-            y: (polygon[0].y + polygon[2].y) / 2,
-          },
-        });
-      }
-      return pieces;
-    }
-
-    // ─── EQUAL split ───
-    const totalCount = Math.max(1, Math.min(20, Number(count) || 1));
-    for (let i = 0; i < totalCount; i++) {
-      let polygon: any = [];
-      let bboxW = 0, bboxH = 0;
-
-      if (direction === "HORIZONTAL") {
-        const pieceH = dimC / totalCount;
-        polygon = [
-          { x: 0, y: i * pieceH },
-          { x: dimA, y: i * pieceH },
-          { x: dimA, y: (i + 1) * pieceH },
-          { x: 0, y: (i + 1) * pieceH },
-        ];
-        bboxW = dimA; bboxH = pieceH;
-      } else {
-        const pieceW = dimA / totalCount;
-        polygon = [
-          { x: i * pieceW, y: 0 },
-          { x: (i + 1) * pieceW, y: 0 },
-          { x: (i + 1) * pieceW, y: dimC },
-          { x: i * pieceW, y: dimC },
-        ];
-        bboxW = pieceW; bboxH = dimC;
-      }
-
-      pieces.push({
-        id: `p${i + 1}`,
-        label: `PLOT ${i + 1}`,
-        kind: "PLOT",
-        number: i + 1,
-        area: bboxW * bboxH,
-        polygon,
-        bbox: {
-          minX: polygon[0].x, minY: polygon[0].y,
-          maxX: polygon[2].x, maxY: polygon[2].y,
-          w: bboxW, h: bboxH,
-        },
-        isRect: true,
-        centroid: {
-          x: (polygon[0].x + polygon[2].x) / 2,
-          y: (polygon[0].y + polygon[2].y) / 2,
-        },
-      });
-    }
-    return pieces;
-  }
-
-  // ═══════════════════════════════════════════════════
-  // MODE 2: CORNER PLOT / CUSTOM_GRID (rows × cols)
-  // ═══════════════════════════════════════════════════
-  if (mode === "CORNER" || mode === "CUSTOM_GRID") {
-    const corner = config.corner || { side1Pieces: 3, side2Pieces: 2 };
-    const cols = Math.max(1, Math.min(10, Number(corner.side1Pieces) || 3));
-    const rows = Math.max(1, Math.min(10, Number(corner.side2Pieces) || 2));
-
-    const pieceW = dimA / cols;
-    const pieceH = dimC / rows;
-
-    let idx = 0;
-    const labels = "ABCDEFGHIJKLMNOPQRST";
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x0 = c * pieceW;
-        const y0 = r * pieceH;
-        const x1 = x0 + pieceW;
-        const y1 = y0 + pieceH;
-        const label = `PLOT ${labels[idx] || idx + 1}`;
-
-        pieces.push({
-          id: `p${idx + 1}`,
-          label,
-          kind: "PLOT",
-          number: idx + 1,
-          area: pieceW * pieceH,
-          polygon: [
-            { x: x0, y: y0 },
-            { x: x1, y: y0 },
-            { x: x1, y: y1 },
-            { x: x0, y: y1 },
-          ],
-          bbox: {
-            minX: x0, minY: y0,
-            maxX: x1, maxY: y1,
-            w: pieceW, h: pieceH,
-          },
-          isRect: true,
-          centroid: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 },
-        });
-        idx++;
-      }
-    }
-    return pieces;
-  }
-
-  // ═══════════════════════════════════════════════════
-  // MODE 3: WITH_ROAD — Road portion + remaining pieces
-  // ═══════════════════════════════════════════════════
-  if (mode === "WITH_ROAD") {
-    const road = config.road || { roadSide: "TOP", roadWidthFt: 10 };
-    const roadW = Math.max(0, Number(road.roadWidthFt) || 10);
-    const side = road.roadSide || "TOP";
-
-    let roadPolygon: any = [];
-    let plotX0 = 0, plotY0 = 0, plotX1 = dimA, plotY1 = dimC;
-
-    if (side === "TOP") {
-      roadPolygon = [
-        { x: 0, y: 0 },
-        { x: dimA, y: 0 },
-        { x: dimA, y: roadW },
-        { x: 0, y: roadW },
-      ];
-      plotY0 = roadW;
-    } else if (side === "BOTTOM") {
-      roadPolygon = [
-        { x: 0, y: dimC - roadW },
-        { x: dimA, y: dimC - roadW },
-        { x: dimA, y: dimC },
-        { x: 0, y: dimC },
-      ];
-      plotY1 = dimC - roadW;
-    } else if (side === "LEFT") {
-      roadPolygon = [
-        { x: 0, y: 0 },
-        { x: roadW, y: 0 },
-        { x: roadW, y: dimC },
-        { x: 0, y: dimC },
-      ];
-      plotX0 = roadW;
-    } else {
-      roadPolygon = [
-        { x: dimA - roadW, y: 0 },
-        { x: dimA, y: 0 },
-        { x: dimA, y: dimC },
-        { x: dimA - roadW, y: dimC },
-      ];
-      plotX1 = dimA - roadW;
-    }
-
-    // Add road piece
-    pieces.push({
-      id: `road-1`,
-      label: `ROAD (${roadW} ft)`,
-      kind: "REMAINDER",
-      number: 0,
-      area:
-        (roadPolygon[2].x - roadPolygon[0].x) *
-        (roadPolygon[2].y - roadPolygon[0].y),
-      polygon: roadPolygon,
-      bbox: {
-        minX: roadPolygon[0].x, minY: roadPolygon[0].y,
-        maxX: roadPolygon[2].x, maxY: roadPolygon[2].y,
-        w: roadPolygon[2].x - roadPolygon[0].x,
-        h: roadPolygon[2].y - roadPolygon[0].y,
-      },
-      isRect: true,
-      centroid: {
-        x: (roadPolygon[0].x + roadPolygon[2].x) / 2,
-        y: (roadPolygon[0].y + roadPolygon[2].y) / 2,
-      },
-    });
-
-    // Remaining plot split
-    const remainingW = plotX1 - plotX0;
-    const remainingH = plotY1 - plotY0;
-    const count = Math.max(1, Number(config.count) || 1);
-    const direction = config.direction || "VERTICAL";
-
-    for (let i = 0; i < count; i++) {
-      let polygon: any = [];
-      let bboxW = 0, bboxH = 0;
-
-      if (direction === "HORIZONTAL") {
-        const pieceH = remainingH / count;
-        polygon = [
-          { x: plotX0, y: plotY0 + i * pieceH },
-          { x: plotX1, y: plotY0 + i * pieceH },
-          { x: plotX1, y: plotY0 + (i + 1) * pieceH },
-          { x: plotX0, y: plotY0 + (i + 1) * pieceH },
-        ];
-        bboxW = remainingW; bboxH = pieceH;
-      } else {
-        const pieceW = remainingW / count;
-        polygon = [
-          { x: plotX0 + i * pieceW, y: plotY0 },
-          { x: plotX0 + (i + 1) * pieceW, y: plotY0 },
-          { x: plotX0 + (i + 1) * pieceW, y: plotY1 },
-          { x: plotX0 + i * pieceW, y: plotY1 },
-        ];
-        bboxW = pieceW; bboxH = remainingH;
-      }
-
-      pieces.push({
-        id: `p${i + 1}`,
-        label: `PLOT ${i + 1}`,
-        kind: "PLOT",
-        number: i + 1,
-        area: bboxW * bboxH,
-        polygon,
-        bbox: {
-          minX: polygon[0].x, minY: polygon[0].y,
-          maxX: polygon[2].x, maxY: polygon[2].y,
-          w: bboxW, h: bboxH,
-        },
-        isRect: true,
-        centroid: {
-          x: (polygon[0].x + polygon[2].x) / 2,
-          y: (polygon[0].y + polygon[2].y) / 2,
-        },
-      });
-    }
-    return pieces;
-  }
-
-  return pieces;
-}
+import { generateSubdivision } from "../subdivision-plan/subdivisionGenerate";
+import { buildPlotOutline, isFreeShape } from "../subdivision-plan/plotOutline";
+import type { PlotOutline } from "../subdivision-plan/plotOutline";
 
 export default function SubdivisionPlanPreview() {
+  useClearOnLeave();
   const router = useRouter();
   const { currentUser } = useAuth();
   const [planData, setPlanData] = useState<any>(null);
@@ -323,6 +29,55 @@ export default function SubdivisionPlanPreview() {
   const [isMobile, setIsMobile] = useState(false);
   const [pieces, setPieces] = useState<any[]>([]);
   const [cadOpen, setCadOpen] = useState(false); // full-screen zoom / pan CAD viewer
+
+  // ─── Signature choice (what is placed at the bottom of the sheet after payment) ───
+  //  DIGITAL = Er. Jayant Tomar's digital signature + "digitally verified" box (default)
+  //  OWN     = signature image uploaded by the user, with his own name / reg. no.
+  //  MANUAL  = empty box — sign by hand on the printout
+  //  NONE    = QR code only
+  type SignMode = "DIGITAL" | "OWN" | "MANUAL" | "NONE";
+  const [signMode, setSignMode] = useState<SignMode>("DIGITAL");
+  const [signName, setSignName] = useState("");
+  const [signReg, setSignReg] = useState("");
+  const [signImg, setSignImg] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const m = localStorage.getItem("subdivisionSignMode") as SignMode | null;
+      if (m && ["DIGITAL", "OWN", "MANUAL", "NONE"].includes(m)) setSignMode(m);
+      setSignName(localStorage.getItem("subdivisionSignName") || "");
+      setSignReg(localStorage.getItem("subdivisionSignReg") || "");
+      setSignImg(localStorage.getItem("subdivisionSignImg"));
+    } catch {}
+  }, []);
+  const saveSign = (k: string, v: string | null) => {
+    try {
+      if (v === null || v === "") localStorage.removeItem(k);
+      else localStorage.setItem(k, v);
+    } catch {}
+  };
+  const handleSignUpload = (file?: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { alert("Please choose an image (PNG / JPG) of your signature."); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        // shrink to max 500 px wide so it stays light for PDF / storage; keep PNG transparency
+        const sc = Math.min(1, 500 / img.width);
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * sc));
+        c.height = Math.max(1, Math.round(img.height * sc));
+        c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+        const url = c.toDataURL("image/png");
+        setSignImg(url);
+        setSignMode("OWN");
+        saveSign("subdivisionSignImg", url);
+        saveSign("subdivisionSignMode", "OWN");
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 1024);
@@ -347,15 +102,46 @@ export default function SubdivisionPlanPreview() {
     }
   }, []);
 
-  // ─── AUTO-GENERATE PIECES ───
+  // ─── Real boundary of the land (rectangle / trapezoid / L-shape / free polygon) ───
+  const outline: PlotOutline | null = useMemo(() => {
+    if (!planData) return null;
+    const saved = planData.plotOutline;
+    if (saved && Array.isArray(saved.polygon) && saved.polygon.length >= 3 && Number(saved.width) > 0 && Number(saved.depth) > 0) {
+      return {
+        polygon: saved.polygon,
+        width: Number(saved.width),
+        depth: Number(saved.depth),
+        area: Number(saved.area) || 0,
+        isRect: !!saved.isRect,
+      };
+    }
+    // older saved cases: rebuild from the side lengths
+    const d = planData.plotDimensions || {};
+    const dd = planData.dimDetails || {};
+    const pick = (k: "A" | "B" | "C" | "D" | "E" | "F") => {
+      const v = Number(d[k]);
+      if (v > 0) return v;
+      const x = dd[k];
+      return x ? Number(x.ft || 0) + Number(x.in || 0) / 12 : 0;
+    };
+    const shape = String(planData.plotShape || "RECTANGLE").toUpperCase();
+    return buildPlotOutline({
+      shape,
+      A: pick("A"), B: pick("B"), C: pick("C"), D: pick("D"), E: pick("E"), F: pick("F"),
+      notchCorner: planData.notchCorner,
+      points: isFreeShape(shape) ? planData.freePoints : undefined,
+    });
+  }, [planData]);
+
+  // ─── AUTO-GENERATE PIECES (same engine as the input form, so both always agree) ───
+  const [layoutNotes, setLayoutNotes] = useState<string[]>([]);
+  const [layoutIssues, setLayoutIssues] = useState<string[]>([]);
   useEffect(() => {
     if (!planData) return;
-    if (pieces.length > 0) return;
-
     const cfg = planData.subdivisionConfig;
     if (!cfg) return;
 
-    const resolve = (k: "A" | "B" | "C" | "D"): number => {
+    const resolve = (k: "A" | "C"): number => {
       const p = planData.plotDimensions?.[k];
       if (p !== undefined && Number(p) > 0) return Number(p);
       const d = planData.dimDetails?.[k];
@@ -366,22 +152,19 @@ export default function SubdivisionPlanPreview() {
       return 0;
     };
 
-    const dimA = resolve("A") || 30;
-    const dimC = resolve("C") || 50;
+    const boxW = outline?.width || resolve("A") || 30;
+    const boxD = outline?.depth || resolve("C") || 50;
+    const result = generateSubdivision(boxW, boxD, cfg, planData.measurementUnit === "METERS" ? "METERS" : "FEET", outline);
+    setPieces(result.pieces);
+    setLayoutNotes(result.notes);
+    setLayoutIssues(result.issues);
+  }, [planData, outline]);
 
-    const generated = generatePiecesFromConfig(
-      dimA,
-      dimC,
-      cfg,
-      planData.measurementUnit === "METERS" ? "METERS" : "FEET"
-    );
-    console.log(
-      "[SUBDIV PREVIEW] Auto-generated pieces:",
-      generated.length,
-      generated
-    );
-    setPieces(generated);
-  }, [planData, pieces.length]);
+  // ─── Going BACK to the input form must refill it (the input page reads this flag) ───
+  useEffect(() => {
+    if (!planData) return;
+    try { localStorage.setItem("subdivision_plan_return", "1"); } catch {}
+  }, [planData]);
 
   // ─── Reopen detection ───
   useEffect(() => {
@@ -487,7 +270,11 @@ export default function SubdivisionPlanPreview() {
   const safePlotArea = Number(plotArea) > 0 ? Number(plotArea) : dimA * dimC;
 
   // Bigger drawing for small plots so the piece text and dimensions stay readable (never below the old 5.5)
-  const canvasScale = Math.min(12, Math.max(5.5, Math.min(480 / dimA, 330 / dimC)));
+  // (large plots such as 200 × 500 ft are scaled down to fit the sheet — no lower limit)
+  const boxW = outline?.width || dimA;
+  const boxD = outline?.depth || dimC;
+  const canvasScale = Math.min(12, Math.max(0.05, Math.min(700 / boxW, 540 / boxD)));
+  const isIrregularPlot = !!outline && !outline.isRect;
 
   const selectedClientNameFromData = planData?.selectedClientName || "";
   const representativeFromData = planData?.representative || "";
@@ -506,6 +293,7 @@ export default function SubdivisionPlanPreview() {
     clientName: selectedClientNameFromData,
     representative: representativeFromData,
     formSnapshot: {
+      signMode, signName, signReg,
       ...(planData || {}),
       customerName,
       propertyAddress,
@@ -532,6 +320,9 @@ export default function SubdivisionPlanPreview() {
         west: boundaries.west || "",
       },
       measurementUnit,
+      plotOutline: outline
+        ? { polygon: outline.polygon, width: outline.width, depth: outline.depth, area: outline.area, isRect: outline.isRect }
+        : null,
       pieces,
     },
     extraFields: {
@@ -549,8 +340,13 @@ export default function SubdivisionPlanPreview() {
       boundary_west: boundaries.west || null,
       boundary_north: boundaries.north || null,
       boundary_south: boundaries.south || null,
-      subdivision_count: pieces.length,
-      fee_mode: "Auto",
+      city_district: planData?.cityName || planData?.city_district || null,
+      // number of plots (roads / garden / open land are not counted)
+      subdivision_count: pieces.filter((p: any) => p.kind === "PLOT").length,
+      // Input form ka FEE (AUTO = client se fetch hui fee, MANUAL = user ki daali fee) — construction plan jaisa.
+      // extraFields gateway me last me spread hota hai, isliye ye har save/update me user_payment override karega.
+      user_payment: Math.max(0, Number(planData?.manualFee) || 0),
+      fee_mode: String(planData?.feeMode || "AUTO").toUpperCase() === "MANUAL" ? "Manual" : "Auto",
     },
     onPaymentSuccess: (paymentId, orderId, finalRefNo) => {
       if (finalRefNo) {
@@ -603,6 +399,31 @@ export default function SubdivisionPlanPreview() {
     return () => window.removeEventListener("keydown", blockKeys, true);
   }, [canPrint]);
 
+  // ─── Server-side verify (service_records me paid entry honi chahiye) ───
+  const verifyPaidOnServer = useCallback(async (): Promise<boolean> => {
+    try {
+      if (!refNo || refNo === "DRAFT") return false;
+      if (payment.isAdminUser) return true;
+      const { data, error } = await supabase
+        .from("service_records")
+        .select("payment_status, razorpay_payment_id")
+        .eq("ref_no", refNo)
+        .maybeSingle();
+      if (error) {
+        console.error("[SUBDIV SERVER VERIFY ERROR]", error);
+        return false;
+      }
+      return (
+        data?.payment_status === "paid" &&
+        Boolean(data?.razorpay_payment_id) &&
+        data.razorpay_payment_id !== "ADMIN_FREE"
+      );
+    } catch (err) {
+      console.error("[SUBDIV SERVER VERIFY EXCEPTION]", err);
+      return false;
+    }
+  }, [refNo, payment.isAdminUser]);
+
   // ─── PDF handlers ───
   const [pdfBusy, setPdfBusy] = useState<null | "print" | "download" | "share">(
     null
@@ -612,19 +433,64 @@ export default function SubdivisionPlanPreview() {
     "_"
   )}.pdf`;
 
+  const makePdf = useCallback(async (): Promise<Blob | null> => {
+    const verified = await verifyPaidOnServer();
+    if (!verified) {
+      alert("🔒 Server verification failed.");
+      return null;
+    }
+    // Reopen + edit ke baad latest layout DB record me save karo
+    const saved = await payment.syncPaidRecord();
+    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
+    const pdf = await buildPlanPdf({ isMobile, title: pdfFileName });
+    // DIGITAL SIGN option → real cryptographic signature (certificate shows in Adobe Reader)
+    if (!pdf || signMode !== "DIGITAL") return pdf;
+    const res = await signPdfOnServer(pdf, refNo);
+    if (res.ok) return res.blob;
+    if (res.reason !== "not_configured") {
+      console.warn("[PDF SIGN]", res.detail);
+      alert("⚠️ Digital certificate sign nahi ho paya, PDF bina certificate ke ban gayi hai. Dobara try karein.");
+    }
+    return pdf;
+  }, [verifyPaidOnServer, payment.syncPaidRecord, isMobile, pdfFileName, signMode, refNo]);
+
   const handleDownloadPdf = useCallback(async () => {
     if (!canPrint || pdfBusy) return;
     try {
       setPdfBusy("download");
-      const blob = await buildPlanPdf({ isMobile, title: pdfFileName });
+      const blob = await makePdf();
       if (blob) downloadBlob(blob, pdfFileName);
     } catch (e) {
       console.error("[PDF]", e);
-      alert("PDF error.");
+      alert("PDF banane me problem aayi, dobara try karein.");
     } finally {
       setPdfBusy(null);
     }
-  }, [canPrint, pdfBusy, isMobile, pdfFileName]);
+  }, [canPrint, pdfBusy, makePdf, pdfFileName]);
+
+  const handleSharePdf = useCallback(async () => {
+    if (!canPrint || pdfBusy) return;
+    try {
+      setPdfBusy("share");
+      const blob = await makePdf();
+      if (!blob) return;
+      const res = await sharePdf(
+        blob,
+        pdfFileName,
+        "Subdivision Plan",
+        `Subdivision plan (Ref: ${refNo}) — LNT Consultant`
+      );
+      if (res === "unsupported") {
+        downloadBlob(blob, pdfFileName);
+        alert("PDF download ho gayi hai. Ab isse Gmail / WhatsApp me attach karke bhej dein.");
+      }
+    } catch (e) {
+      console.error("[PDF SHARE]", e);
+      alert("PDF share karne me problem aayi, dobara try karein.");
+    } finally {
+      setPdfBusy(null);
+    }
+  }, [canPrint, pdfBusy, makePdf, pdfFileName, refNo]);
 
   const handlePrintClick = useCallback(async () => {
     if (payment.reuseChecking) return;
@@ -633,19 +499,37 @@ export default function SubdivisionPlanPreview() {
       return;
     }
     if (isMobile) {
+      // window.open user-gesture ke andar hi karna zaroori hai
       const w = window.open("", "_blank");
       try {
+        if (w) w.document.write("<p style='font-family:sans-serif;padding:16px'>Preparing PDF…</p>");
         setPdfBusy("print");
-        const blob = await buildPlanPdf({ isMobile, title: pdfFileName });
-        if (blob && w) w.location.href = URL.createObjectURL(blob);
-        else if (blob) downloadBlob(blob, pdfFileName);
+        const blob = await makePdf();
+        if (!blob) {
+          w?.close();
+          return;
+        }
+        if (w) w.location.href = URL.createObjectURL(blob);
+        else downloadBlob(blob, pdfFileName);
+      } catch (e) {
+        console.error("[PDF PRINT]", e);
+        w?.close();
+        alert("PDF banane me problem aayi, dobara try karein.");
       } finally {
         setPdfBusy(null);
       }
       return;
     }
+    const verified = await verifyPaidOnServer();
+    if (!verified) {
+      alert("🔒 Server verification failed.");
+      return;
+    }
+    // Print se pehle latest edited layout save karo
+    const saved = await payment.syncPaidRecord();
+    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
     setTimeout(() => window.print(), 200);
-  }, [payment, canPrint, isMobile, pdfFileName]);
+  }, [payment, canPrint, isMobile, pdfFileName, makePdf, verifyPaidOnServer]);
 
   // qrVerifyUrl — must be computed BEFORE the early return
   const qrVerifyUrl = useMemo(() => {
@@ -675,29 +559,108 @@ export default function SubdivisionPlanPreview() {
   // TEMPLATE / MANUAL layouts need their own layout data from the input page.
   // If it did not arrive (old input page, cleared storage) there is nothing to draw or print.
   const layoutMode = planData?.subdivisionConfig?.mode;
+  const isLayoutCase = String(planData?.caseType || "").toUpperCase().startsWith("LAYOUT");
+  const caseLabel = isLayoutCase ? "LAYOUT PLAN" : "SUBDIVISION PLAN";
   const layoutMissing = (layoutMode === "TEMPLATE" || layoutMode === "MANUAL") && pieces.length === 0;
+
+  // Phones: show the SAME landscape sheet as the desktop / PDF (page rotated 90°, like the construction plan)
+  const mobileWrapperStyle: React.CSSProperties = isMobile
+    ? {
+        position: "fixed", top: "50%", left: "50%",
+        width: "100vh", height: "100vw",
+        transform: "translate(-50%, -50%) rotate(90deg)",
+        transformOrigin: "center center",
+        backgroundColor: "#ffffff",
+        padding: "6px", boxSizing: "border-box",
+        overflow: "auto", zIndex: 40,
+      }
+    : {};
 
   return (
     <div
       id="print-root"
-      className="min-h-screen bg-white p-3 text-black uppercase font-sans print:p-0"
+      className={
+        isMobile
+          ? "bg-white text-black uppercase font-sans print:p-0"
+          : "min-h-screen bg-white p-3 text-black uppercase font-sans print:p-0"
+      }
+      style={isMobile ? mobileWrapperStyle : undefined}
     >
       <style
         dangerouslySetInnerHTML={{
           __html: `
         @media print {
-          @page { size: A3 landscape; margin: 0; }
-          body:not(.paid-user) #print-root, body:not(.paid-user) #print-root * { display: none !important; }
+          @page { size: 297mm 210mm; margin: 0; }
+
+          body:not(.paid-user) #print-root,
+          body:not(.paid-user) #print-root * { display: none !important; visibility: hidden !important; }
           body:not(.paid-user)::after {
             content: "🔒 PAYMENT REQUIRED TO PRINT";
-            display: block !important; font-size: 28pt; font-weight: 900;
-            text-align: center; color: #cc0000; padding: 80px;
+            display: block !important; visibility: visible !important;
+            font-size: 28pt; font-weight: 900;
+            text-align: center; color: #cc0000; padding: 80px 40px;
             position: fixed; top: 50%; left: 50%;
             transform: translate(-50%, -50%); background: #fff;
             border: 4px dashed #cc0000; width: 80%;
           }
-          html body #print-root { margin: 0 !important; padding: 0 !important; }
+
+          html, body {
+            margin: 0 !important; padding: 0 !important; background: #fff !important;
+            width: 297mm !important; height: 210mm !important; overflow: hidden !important;
+          }
+          body.paid-user * { visibility: hidden !important; }
+          body.paid-user #print-root, body.paid-user #print-grid, body.paid-user #print-grid * { visibility: visible !important; }
+
+          html body.paid-user #print-root {
+            position: fixed !important; left: 0 !important; top: 0 !important;
+            width: 297mm !important; height: 210mm !important; min-height: 0 !important;
+            margin: 0 !important; padding: 0 !important; transform: none !important;
+            overflow: hidden !important; background: #fff !important;
+          }
+          html body.paid-user #print-root > *:not(#print-grid) { display: none !important; }
+          html body.paid-user #print-grid {
+            position: absolute !important; left: 5mm !important; top: 5mm !important;
+            width: 287mm !important; height: 200mm !important; max-width: none !important;
+            display: flex !important; gap: 3mm !important; margin: 0 !important; padding: 2mm !important;
+            border: 1.5px solid #000 !important; box-sizing: border-box !important; overflow: hidden !important;
+            page-break-inside: avoid !important; break-inside: avoid !important;
+          }
+          html body.paid-user #print-grid #main-cad-canvas {
+            flex: 1 1 auto !important; min-width: 0 !important; width: auto !important;
+            height: 100% !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important;
+            border: 0 !important; overflow: hidden !important; display: block !important; position: relative !important;
+          }
+          html body.paid-user #print-grid #cad-svg-wrap {
+            position: relative !important; display: block !important; width: 100% !important;
+            height: 100% !important; min-height: 0 !important;
+          }
+          html body.paid-user #print-grid #cad-svg {
+            position: absolute !important; left: 0 !important; top: 0 !important;
+            width: 100% !important; height: 100% !important; max-height: none !important;
+            aspect-ratio: auto !important; display: block !important;
+          }
+          html body.paid-user #print-grid #main-sidebar {
+            flex: 0 0 66mm !important; width: 66mm !important; height: 100% !important; min-height: 0 !important;
+            margin: 0 !important; padding: 2mm !important; border: 0 !important; border-left: 1.5px solid #000 !important;
+            box-sizing: border-box !important; overflow: hidden !important; font-size: 9px !important; position: relative !important;
+          }
+          body.paid-user #print-grid, body.paid-user #print-grid * {
+            -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important;
+          }
           button { display: none !important; }
+          svg text[opacity] { opacity: 0.08 !important; }
+        }
+
+        /* phones: print the landscape sheet rotated onto a portrait A4 */
+        @media print and (orientation: portrait) {
+          @page { size: 210mm 297mm; margin: 0; }
+          html, body { width: 210mm !important; height: 297mm !important; }
+          html body.paid-user #print-root {
+            position: absolute !important; top: 0 !important; left: 297mm !important;
+            width: 297mm !important; height: 210mm !important;
+            transform: rotate(90deg) !important; transform-origin: top left !important;
+          }
+          body:not(.paid-user)::after { white-space: normal !important; max-width: 85vw !important; }
         }
       `,
         }}
@@ -713,7 +676,7 @@ export default function SubdivisionPlanPreview() {
       )}
 
       {/* HEADER */}
-      <div className="max-w-[1600px] mx-auto flex flex-wrap justify-between items-center gap-2 bg-slate-800 text-white p-2.5 mb-2 rounded print:hidden">
+      <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} flex flex-wrap justify-between items-center gap-2 bg-slate-800 text-white p-2.5 mb-2 rounded print:hidden`}>
         <button
           onClick={() => router.back()}
           className="bg-slate-700 px-3 py-1.5 text-xs font-bold rounded cursor-pointer"
@@ -721,7 +684,7 @@ export default function SubdivisionPlanPreview() {
           ← BACK
         </button>
         <h1 className="text-xs font-black text-amber-400 order-last w-full text-center sm:order-none sm:w-auto">
-          SUBDIVISION PLAN PREVIEW
+          {caseLabel} PREVIEW
         </h1>
         <button
           type="button"
@@ -737,24 +700,41 @@ export default function SubdivisionPlanPreview() {
             layoutMissing ||
             payment.reuseChecking ||
             payment.paymentLoading ||
+            (!payment.scriptLoaded && !canPrint) ||
             payment.pricingLoading
           }
-          className={`px-4 py-1.5 text-xs font-bold rounded cursor-pointer ${
-            canPrint
-              ? "bg-blue-600 hover:bg-blue-700"
-              : "bg-emerald-600 hover:bg-emerald-700"
+          className={`px-4 py-1.5 text-xs font-bold rounded text-white ${
+            layoutMissing ||
+            payment.reuseChecking ||
+            payment.paymentLoading ||
+            (!payment.scriptLoaded && !canPrint) ||
+            payment.pricingLoading
+              ? "bg-gray-400 cursor-not-allowed"
+              : canPrint
+              ? "bg-blue-600 hover:bg-blue-700 cursor-pointer"
+              : payment.isAdminUser
+              ? "bg-purple-600 hover:bg-purple-700 cursor-pointer"
+              : "bg-emerald-600 hover:bg-emerald-700 cursor-pointer"
           }`}
         >
           {payment.reuseChecking
-            ? "CHECKING..."
+            ? "CHECKING PREVIOUS RECORD..."
+            : payment.pricingLoading
+            ? "LOADING PRICE..."
+            : payment.paymentLoading
+            ? "PROCESSING..."
             : canPrint
-            ? "🖨️ PRINT NOW"
+            ? payment.reuseStatus?.type === "reuse_same" || payment.reuseStatus?.type === "reuse_minor"
+              ? "🖨️ PRINT (NO CHARGE)"
+              : "🖨️ PRINT NOW"
+            : payment.isAdminUser
+            ? "🖨️ FREE (ADMIN)"
             : `💳 PAY ₹${payment.price || 0} & PRINT`}
         </button>
       </div>
 
       {layoutMissing && (
-        <div className="max-w-[1600px] mx-auto mb-2 p-3 border-2 border-red-600 bg-red-50 text-red-700 text-xs font-bold print:hidden">
+        <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} mb-2 p-3 border-2 border-red-600 bg-red-50 text-red-700 text-xs font-bold print:hidden`}>
           ⚠ NO {layoutMode} LAYOUT DATA WAS RECEIVED. GO BACK TO THE INPUT PAGE, BUILD THE LAYOUT AND PRESS
           “GENERATE SUBDIVISION PLAN” AGAIN. PRINTING IS DISABLED UNTIL THE LAYOUT IS AVAILABLE.
         </div>
@@ -763,37 +743,116 @@ export default function SubdivisionPlanPreview() {
       {payment.renderStatusMessage()}
 
       {canPrint && (
-        <div className="max-w-[1600px] mx-auto flex gap-2 mb-2 print:hidden">
+        <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} flex gap-2 mb-2 print:hidden`}>
           <button
             onClick={handleDownloadPdf}
             disabled={!!pdfBusy}
             className="px-4 py-1.5 text-xs font-bold rounded text-white bg-emerald-600 cursor-pointer"
           >
-            {pdfBusy === "download" ? "..." : "⬇️ DOWNLOAD PDF"}
+            {pdfBusy === "download" ? "PDF BAN RAHI HAI..." : "⬇️ DOWNLOAD PDF"}
+          </button>
+          <button
+            onClick={handleSharePdf}
+            disabled={!!pdfBusy}
+            className="px-4 py-1.5 text-xs font-bold rounded text-white bg-indigo-600 hover:bg-indigo-700 cursor-pointer"
+          >
+            {pdfBusy === "share" ? "PDF BAN RAHI HAI..." : "📤 SHARE (WHATSAPP / MAIL)"}
           </button>
         </div>
       )}
 
+      {canPrint && (
+        <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} mb-2 print:hidden border border-black bg-yellow-50 p-2 flex flex-wrap items-center gap-2 text-[11px] font-bold`}>
+          <span>✍️ SIGNATURE ON SHEET:</span>
+          <select
+            value={signMode}
+            onChange={(e) => { const v = e.target.value as SignMode; setSignMode(v); saveSign("subdivisionSignMode", v); }}
+            className="border border-black bg-white px-2 py-1 text-[11px] font-bold cursor-pointer"
+          >
+            <option value="DIGITAL">DIGITAL SIGN (ER. JAYANT TOMAR)</option>
+            <option value="OWN">MY OWN SIGNATURE (UPLOAD)</option>
+            <option value="MANUAL">MANUAL SIGN (SIGN BY HAND AFTER PRINT)</option>
+            <option value="NONE">NO SIGNATURE (QR ONLY)</option>
+          </select>
+          {signMode === "OWN" && (
+            <>
+              <label className="bg-blue-600 text-white px-2 py-1 rounded cursor-pointer">
+                {signImg ? "🔄 CHANGE IMAGE" : "📁 UPLOAD SIGNATURE"}
+                <input type="file" accept="image/*" className="hidden" onChange={(e) => { handleSignUpload(e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
+              {signImg && (
+                <button type="button" onClick={() => { setSignImg(null); saveSign("subdivisionSignImg", null); }} className="bg-red-600 text-white px-2 py-1 rounded cursor-pointer">
+                  ✕ REMOVE
+                </button>
+              )}
+            </>
+          )}
+          {(signMode === "OWN" || signMode === "MANUAL") && (
+            <>
+              <input
+                value={signName}
+                onChange={(e) => { setSignName(e.target.value); saveSign("subdivisionSignName", e.target.value); }}
+                placeholder="SIGNER NAME"
+                className="border border-black bg-white px-2 py-1 text-[11px] w-40"
+              />
+              <input
+                value={signReg}
+                onChange={(e) => { setSignReg(e.target.value); saveSign("subdivisionSignReg", e.target.value); }}
+                placeholder="REG. NO. / DESIGNATION (OPTIONAL)"
+                className="border border-black bg-white px-2 py-1 text-[11px] w-56 max-w-full"
+              />
+            </>
+          )}
+          {signMode === "DIGITAL" && (
+            <a
+              href="/api/sign-pdf?format=cer"
+              className="bg-emerald-700 text-white px-2 py-1 rounded cursor-pointer no-underline"
+              title="Install once in Adobe Reader (Edit → Preferences → Signatures → Identities & Trusted Certificates) to see the green tick"
+            >
+              🔐 DOWNLOAD CERTIFICATE (.cer)
+            </a>
+          )}
+          <span className="font-normal text-gray-600">
+            {signMode === "DIGITAL"
+              ? "Downloaded / shared PDF carries a real digital signature — open it in Adobe Reader and click the signature to see the certificate."
+              : "Choice is remembered; it appears in the sheet, PDF and print."}
+          </span>
+        </div>
+      )}
+
+      {/* LAYOUT NOTES (screen only) */}
+      {(layoutIssues.length > 0 || layoutNotes.length > 0) && (
+        <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} mb-2 p-2 border border-black bg-gray-50 text-[10px] font-bold print:hidden`}>
+          {layoutIssues.slice(0, 6).map((m, i) => (
+            <div key={`i${i}`}>⚠ {m}</div>
+          ))}
+          {layoutNotes.length > 0 && (
+            <div>ℹ {layoutNotes.length} piece(s) were trimmed to the plot outline.</div>
+          )}
+        </div>
+      )}
+
       {/* MAIN GRID */}
-      <div className="max-w-[1600px] mx-auto bg-white border-2 border-black p-2.5 grid grid-cols-12 gap-3">
+      <div id="print-grid" className={`${isMobile ? "max-w-full p-1.5" : "max-w-[1600px] mx-auto p-2.5"} bg-white border-2 border-black grid grid-cols-12 gap-3 print:border-2 print:border-black print:p-2 print:box-border`}>
         {/* LEFT: CANVAS */}
-        <div className="col-span-8 md:col-span-9 border-2 border-black p-1.5 flex flex-col bg-white">
-          <div className="border-b border-black pb-1 mb-1 flex justify-between text-[11px] font-bold">
-            <span>PROJECT: SUBDIVISION LAYOUT ({activeRoadFacing})</span>
+        <div id="main-cad-canvas" className="col-span-8 md:col-span-9 border-2 border-black p-1.5 flex flex-col bg-white text-black print:min-h-0 print:border-0">
+          <div className={`border-b border-black pb-1 mb-1 flex flex-wrap justify-between gap-1 ${isMobile ? "text-[9px]" : "text-[11px]"} font-bold print:hidden`}>
+            <span>PROJECT: {isLayoutCase ? "LAYOUT" : "SUBDIVISION LAYOUT"} ({activeRoadFacing})</span>
             <span className="text-gray-600">SCALE: N.T.S.</span>
           </div>
-          <div className="flex-1 w-full flex items-center justify-center bg-white">
+          <div id="cad-svg-wrap" className="flex-1 w-full flex items-center justify-center bg-white overflow-visible relative print:min-h-0">
             <svg
-              viewBox={`-500 -400 1000 800`}
+              id="cad-svg"
+              viewBox={`-500 -460 1000 920`}
               preserveAspectRatio="xMidYMid meet"
               className="w-full h-auto"
-              style={{ aspectRatio: "1000 / 800" }}
+              style={{ aspectRatio: "1000 / 920" }}
             >
               <rect
                 x="-500"
-                y="-400"
+                y="-460"
                 width="1000"
-                height="800"
+                height="920"
                 fill="#ffffff"
               />
               <SubdivisionCanvas
@@ -818,22 +877,23 @@ export default function SubdivisionPlanPreview() {
                 roadWidthWest={roadWidthWest}
                 pieces={pieces}
                 scale={canvasScale}
+                outline={outline}
               />
             </svg>
           </div>
         </div>
 
         {/* RIGHT SIDEBAR */}
-        <div className="col-span-4 md:col-span-3 border-2 border-black p-3 flex flex-col justify-between bg-white">
-          <div>
-            <div className="text-center font-black text-2xl border-b-2 border-black pb-1.5 mb-2">
+        <div id="main-sidebar" className={`col-span-4 md:col-span-3 border-2 border-black ${isMobile ? "p-1.5 text-[9px]" : "p-3 text-[11px]"} flex flex-col justify-between bg-white print:border-0`}>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <div className="text-center font-black text-lg border-b-2 border-black pb-1 mb-1">
               🏗️ LNT CONSULTANT
             </div>
-            <div className="text-center text-xs font-bold text-gray-600 mb-1.5">
-              SUBDIVISION PLAN
+            <div className="text-center text-[10px] font-bold text-gray-600 mb-1">
+              {caseLabel}
             </div>
 
-            <div className="border border-black p-2 mb-2 bg-gray-50">
+            <div className="border border-black p-1.5 mb-1 bg-gray-50">
               <div className="font-bold text-xs border-b border-black pb-1 mb-1">
                 REFERENCE
               </div>
@@ -845,110 +905,137 @@ export default function SubdivisionPlanPreview() {
               </div>
             </div>
 
-            <div className="border border-black p-2 mb-2 bg-gray-50">
+            <div className="border border-black p-1.5 mb-1 bg-gray-50">
               <div className="font-bold text-xs border-b border-black pb-1 mb-1">
                 CUSTOMER DETAILS
               </div>
-              <div className="break-words text-[11px]">
+              <div className="break-words text-[10px]">
                 <strong>NAME:</strong> {customerName}
               </div>
-              <div className="break-words text-[11px] mt-0.5">
+              <div className="break-words text-[10px] mt-0.5">
                 <strong>ADDRESS:</strong> {propertyAddress}
               </div>
             </div>
 
-            <div className="border border-black p-2 mb-2 bg-gray-50">
+            <div className="border border-black p-1.5 mb-1 bg-gray-50">
               <div className="font-bold text-xs border-b border-black pb-1 mb-1">
                 PLOT DETAILS
               </div>
-              <div className="flex justify-between text-[11px]">
+              <div className="flex justify-between text-[10px]">
                 <span>PLOT AREA:</span>
                 <span>{Number(safePlotArea).toFixed(2)} SQFT</span>
               </div>
               <div className="flex justify-between text-[10px] text-gray-600 mt-1">
                 <span>SIZE:</span>
                 <span>
-                  {dimA}' × {dimC}'
+                  {isIrregularPlot ? `${boxW.toFixed(1)}' × ${boxD.toFixed(1)}' (${plotShapeFromData})` : `${dimA}' × ${dimC}'`}
                 </span>
               </div>
-              {subdivisionConfig && (
-                <div className="flex justify-between text-[10px] text-gray-600 mt-0.5">
-                  <span>MODE:</span>
-                  <span>{subdivisionConfig.mode || "SIMPLE"}</span>
-                </div>
+            </div>
+
+            <div className="border border-black p-1.5 mb-1 bg-gray-50" id="plot-schedule">
+              <div className="font-bold text-xs border-b border-black pb-1 mb-1 flex justify-between">
+                <span>PLOT SCHEDULE</span>
+                <span className="font-normal text-[9px]">
+                  {plotPieces} PLOT{plotPieces === 1 ? "" : "S"} · {pieces.length - plotPieces} ROAD/OPEN
+                </span>
+              </div>
+              {pieces.length === 0 && (
+                <div className="text-[10px] text-gray-500 italic">No pieces generated.</div>
               )}
-            </div>
-
-            <div className="border border-black p-2 mb-2 bg-gray-50">
-              <div className="font-bold text-xs border-b border-black pb-1 mb-1">
-                SUBDIVISION SUMMARY
-              </div>
-              <div className="flex justify-between text-[11px]">
-                <span>TOTAL PIECES:</span>
-                <span>{totalPieces}</span>
-              </div>
-              <div className="flex justify-between text-[11px]">
-                <span>PLOTS:</span>
-                <span>{plotPieces}</span>
-              </div>
-              <div className="flex justify-between text-[10px] text-gray-600 mt-1 border-t pt-1">
-                <span>ALLOCATED:</span>
-                <span>{totalPieceArea.toFixed(2)} SQFT</span>
-              </div>
-            </div>
-
-            <div className="border border-black p-2 mb-2 bg-gray-50">
-              <div className="font-bold text-xs border-b border-black pb-1 mb-1">
-                PIECES
-              </div>
-              <div className="max-h-[200px] overflow-auto space-y-1">
-                {pieces.length === 0 && (
-                  <div className="text-[10px] text-gray-500 italic">
-                    No pieces generated.
+              {/* every plot / road / open piece is listed — nothing is clipped or scrolled in print */}
+              {(() => {
+                const n = pieces.length;
+                const cols = n > 72 ? 4 : n > 36 ? 3 : n > 14 ? 2 : 1;
+                const fs = n > 72 ? "6px" : n > 36 ? "7px" : n > 14 ? "8px" : "9px";
+                const showArea = cols <= 2;
+                const sorted = [...pieces].sort(
+                  (x: any, y: any) => (x.kind === "PLOT" ? 0 : 1) - (y.kind === "PLOT" ? 0 : 1) || (x.number || 0) - (y.number || 0)
+                );
+                // row-by-row grid: every plot / road / open piece is listed, nothing is scrolled or cut
+                return (
+                  <div className="leading-tight" style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, columnGap: "6px", fontSize: fs }}>
+                    {sorted.map((p: any, i: number) => (
+                      <div key={i} className="flex justify-between gap-1 border-b border-gray-300 py-px overflow-hidden">
+                        <span className="font-bold whitespace-nowrap">{p.label}</span>
+                        <span className="whitespace-nowrap">
+                          {p.isRect ? `${Number(p.bbox.w.toFixed(1))}×${Number(p.bbox.h.toFixed(1))}` : "IRR"}
+                          {showArea ? ` · ${p.area.toFixed(0)}` : ""}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                )}
-                {pieces.map((p: any, i: number) => (
-                  <div
-                    key={i}
-                    className="flex justify-between text-[10px] border-b pb-0.5"
-                  >
-                    <span className="font-bold">{p.label}</span>
-                    <span>
-                      {p.isRect
-                        ? `${p.bbox.w.toFixed(1)}×${p.bbox.h.toFixed(1)}`
-                        : "IRR."}{" "}
-                      · {p.area.toFixed(0)} sqft
-                    </span>
-                  </div>
-                ))}
+                );
+              })()}
+              <div className={`text-[8px] text-gray-600 mt-1 flex justify-between ${pieces.length > 36 ? "hidden" : ""}`}>
+                <span>AREA IN {measurementUnit === "METERS" ? "SQ.M" : "SQ.FT"}</span>
+                <span>ALLOCATED: {totalPieceArea.toFixed(0)}</span>
               </div>
             </div>
           </div>
 
           <div className="border-t-2 border-black pt-2">
             {canPrint ? (
-              <div className="flex flex-col items-center">
-                <QRCodeSVG
-                  value={qrVerifyUrl}
-                  size={75}
-                  level="M"
-                  bgColor="#ffffff"
-                  fgColor="#000000"
-                />
-                <p className="text-[7px] mt-1 text-gray-500 font-bold">
-                  SCAN TO VERIFY
-                </p>
-                <p className="text-[10px] font-bold mt-1">
-                  AUTHORISED SIGNATORY
-                </p>
-              </div>
+              <>
+                <div className="flex flex-row items-center justify-between gap-2 p-1">
+                  <div className="flex flex-col items-center shrink-0">
+                    <QRCodeSVG value={qrVerifyUrl} size={isMobile ? 55 : 75} level="M" bgColor="#ffffff" fgColor="#000000" />
+                    <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} mt-1 text-gray-500 font-bold text-center`}>SCAN TO VERIFY</p>
+                  </div>
+                  {signMode !== "NONE" && (
+                    <div className="flex flex-col items-center justify-end flex-1 min-w-0">
+                      {signMode === "DIGITAL" && (
+                        <>
+                          <img src="/signature-jayant-tomar.png" alt="Authorised Signature" className="h-14 w-auto object-contain" />
+                          <p className={`${isMobile ? "text-[7px]" : "text-[8px]"} font-bold text-slate-700 mt-0.5`}>ER. JAYANT TOMAR</p>
+                          <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>T &amp; CP REGD. NO.</p>
+                          <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>23IND-IER050924212</p>
+                        </>
+                      )}
+                      {signMode === "OWN" && (
+                        <>
+                          {signImg ? (
+                            <img src={signImg} alt="Signature" className="h-14 max-w-full w-auto object-contain" />
+                          ) : (
+                            <div className="h-14 w-full border border-dashed border-gray-400 flex items-center justify-center text-[7px] text-gray-400 font-bold">UPLOAD SIGNATURE</div>
+                          )}
+                          {signName && <p className={`${isMobile ? "text-[7px]" : "text-[8px]"} font-bold text-slate-700 mt-0.5 text-center break-words`}>{signName.toUpperCase()}</p>}
+                          {signReg && <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight text-center break-words`}>{signReg.toUpperCase()}</p>}
+                        </>
+                      )}
+                      {signMode === "MANUAL" && (
+                        <>
+                          <div className="h-14 w-full border-b border-black" />
+                          {signName && <p className={`${isMobile ? "text-[7px]" : "text-[8px]"} font-bold text-slate-700 mt-0.5 text-center break-words`}>{signName.toUpperCase()}</p>}
+                          {signReg && <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight text-center break-words`}>{signReg.toUpperCase()}</p>}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {signMode === "DIGITAL" && (
+                  <div className={`${isMobile ? "text-[8px] p-1.5" : "text-[9px] p-2"} text-blue-900 border border-blue-200 bg-blue-50 rounded text-left w-full shadow-sm mt-1`}>
+                    <p className="font-bold border-b border-blue-200 mb-1">✓ DIGITALLY VERIFIED</p>
+                    <p className="font-bold">Er. J.TOMAR</p>
+                    <p className="mt-1 break-words">Digitally Verified &amp; Approved</p>
+                  </div>
+                )}
+                <div className="border-t border-black pt-1 mt-1 text-center">
+                  <p className={`font-bold ${isMobile ? "text-[9px]" : "text-[10px]"}`}>
+                    {signMode === "NONE" ? "SCAN QR TO VERIFY" : "AUTHORISED SIGNATORY"}
+                  </p>
+                </div>
+              </>
             ) : (
               <div className="border-2 border-dashed border-red-400 rounded p-3 text-center bg-red-50">
                 <p className="text-[12px] text-red-700 font-black">
                   ⚠️ DRAFT COPY
                 </p>
                 <p className="text-[9px] text-red-600 font-bold mt-1">
-                  PAY TO UNLOCK
+                  NOT VALID FOR USE
+                </p>
+                <p className="text-[9px] text-red-600 font-bold mt-1">
+                  🔒 PAY TO UNLOCK QR &amp; SIGNATURE
                 </p>
               </div>
             )}
@@ -959,12 +1046,14 @@ export default function SubdivisionPlanPreview() {
       <CadViewModal
         open={cadOpen}
         onClose={() => setCadOpen(false)}
-        title="CAD VIEW — SUBDIVISION LAYOUT"
-        aspect={1000 / 800}
+        title={`CAD VIEW — ${isLayoutCase ? "LAYOUT" : "SUBDIVISION LAYOUT"}`}
+        aspect={1000 / 920}
+        shapeName={String(plotShapeFromData).toUpperCase()}
+        road={activeRoadFacing}
         status={`${pieces.filter((p: any) => p.kind === "PLOT").length} PLOTS · ${pieces.length} PIECES · ${activeRoadFacing}`}
       >
-        <svg viewBox="-500 -400 1000 800" className="w-full h-auto" style={{ aspectRatio: "1000 / 800", display: "block" }}>
-          <rect x="-500" y="-400" width="1000" height="800" fill="#ffffff" />
+        <svg viewBox="-500 -460 1000 920" className="w-full h-auto" style={{ aspectRatio: "1000 / 920", display: "block" }}>
+          <rect x="-500" y="-460" width="1000" height="920" fill="#ffffff" />
           <SubdivisionCanvas
             plotDimensions={{ ...(plotDimensions || {}), A: dimA, B: dimB, C: dimC, D: dimD }}
             roadFacingOption={activeRoadFacing}
@@ -981,6 +1070,7 @@ export default function SubdivisionPlanPreview() {
             roadWidthWest={roadWidthWest}
             pieces={pieces}
             scale={canvasScale}
+            outline={outline}
           />
         </svg>
       </CadViewModal>

@@ -5,8 +5,9 @@ import PlotPolygonRenderer from "../../construction-plan/components/PlotPolygonR
 import BoundaryLabels from "../../construction-plan/components/BoundaryLabels";
 import RoadRenderer from "../../construction-plan/components/RoadRenderer";
 import { PlotDimensions } from "../../construction-plan/engine/planningTypes";
-import type { PieceInfo } from "../subdivisionTypes";
+import type { PieceInfo, Pt } from "../subdivisionTypes";
 import EngineeringPieces from "./EngineeringPieces";
+import { HALO, INK, fmtDim } from "./drawingKit";
 
 interface SubdivisionCanvasProps {
   plotDimensions: PlotDimensions;
@@ -21,6 +22,11 @@ interface SubdivisionCanvasProps {
   selectedPieceId?: string | null;
   onPieceClick?: (id: string) => void;
   scale?: number;
+  /**
+   * Real boundary of an irregular plot (L-shape, trapezoid, free polygon): polygon in plot units with
+   * its bounding box starting at (0,0). A plain rectangle can leave this out.
+   */
+  outline?: { polygon: Pt[]; width: number; depth: number; isRect?: boolean } | null;
 }
 
 /* =========================================================
@@ -43,11 +49,14 @@ export default function SubdivisionCanvas({
   selectedPieceId = null,
   onPieceClick,
   scale = 5.5,
+  outline = null,
 }: SubdivisionCanvasProps) {
-  const dimA = Number(plotDimensions.A) || 20;
-  const dimB = Number(plotDimensions.B) || dimA;
-  const dimC = Number(plotDimensions.C) || 50;
-  const dimD = Number(plotDimensions.D) || dimC;
+  const irregular = !!outline && !outline.isRect && outline.polygon.length >= 3;
+  // For irregular land the drawing is built on the bounding box; the outline polygon is drawn on top.
+  const dimA = irregular ? outline!.width : Number(plotDimensions.A) || 20;
+  const dimB = irregular ? outline!.width : Number(plotDimensions.B) || dimA;
+  const dimC = irregular ? outline!.depth : Number(plotDimensions.C) || 50;
+  const dimD = irregular ? outline!.depth : Number(plotDimensions.D) || dimC;
 
   const bottomWidth = dimA * scale;
   const topWidth = dimB * scale;
@@ -76,14 +85,16 @@ export default function SubdivisionCanvas({
   const activeEast = roadOptUpper.includes("EAST") || roadOptUpper.includes("ALL") || roadOptUpper.includes("CORNER");
   const activeWest = roadOptUpper.includes("WEST") || roadOptUpper.includes("ALL");
 
-  const plotCount = pieces.filter((p) => p.kind === "PLOT").length;
-  const openCount = pieces.length - plotCount;
 
   return (
     <g>
       {/* 1. Plot outline */}
       <PlotPolygonRenderer
-        plotPolygon={correctedPoints}
+        plotPolygon={
+          irregular
+            ? outline!.polygon.map((p) => ({ x: pTopLeft.x + p.x * scale, y: pTopLeft.y + p.y * scale }))
+            : correctedPoints
+        }
         proposedSitePolygon={[]}
         cadZoom={1}
         isSelected={false}
@@ -125,6 +136,47 @@ export default function SubdivisionCanvas({
         measurementUnit={measurementUnit}
       />
 
+      {/* 3b. Length of every side of an irregular plot */}
+      {irregular && (
+        <g fontFamily="Arial, Helvetica, sans-serif" pointerEvents="none">
+          {outline!.polygon.map((a, i) => {
+            const b = outline!.polygon[(i + 1) % outline!.polygon.length];
+            const len = Math.hypot(b.x - a.x, b.y - a.y);
+            if (len * scale < 26) return null;
+            const ax = pTopLeft.x + a.x * scale;
+            const ay = pTopLeft.y + a.y * scale;
+            const bx = pTopLeft.x + b.x * scale;
+            const by = pTopLeft.y + b.y * scale;
+            const mx = (ax + bx) / 2;
+            const my = (ay + by) / 2;
+            const dx = bx - ax;
+            const dy = by - ay;
+            const lp = Math.hypot(dx, dy);
+            let nx = dy / lp;
+            let ny = -dx / lp;
+            const cx = outline!.polygon.reduce((t, p) => t + p.x, 0) / outline!.polygon.length;
+            const cy = outline!.polygon.reduce((t, p) => t + p.y, 0) / outline!.polygon.length;
+            if ((pTopLeft.x + cx * scale - mx) * nx + (pTopLeft.y + cy * scale - my) * ny > 0) { nx = -nx; ny = -ny; }
+            let ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+            if (ang > 90 || ang < -90) ang += 180;
+            return (
+              <text
+                key={`pe${i}`}
+                transform={`translate(${mx + nx * 9},${my + ny * 9}) rotate(${ang})`}
+                textAnchor="middle"
+                dy="0.35em"
+                fontSize={7.5}
+                fontWeight={800}
+                fill={INK}
+                style={HALO}
+              >
+                {fmtDim(len, measurementUnit)}
+              </text>
+            );
+          })}
+        </g>
+      )}
+
       {/* 4. Roads + compass */}
       <RoadRenderer
         roadFacingOption={roadFacingOption}
@@ -153,18 +205,6 @@ export default function SubdivisionCanvas({
         </text>
       </g>
 
-      {/* 6. Piece count summary (bottom-right) */}
-      {pieces.length > 0 && (
-        <g transform={`translate(${maxX - 130}, ${maxY + 40})`} fontFamily="Arial, Helvetica, sans-serif">
-          <rect x="0" y="0" width="120" height="28" fill="#ffffff" stroke="#000000" strokeWidth="0.8" />
-          <text x="60" y="11" textAnchor="middle" fill="#000000" fontSize="6.5" fontWeight="900">
-            TOTAL: {pieces.length} PIECES
-          </text>
-          <text x="60" y="21" textAnchor="middle" fill="#000000" fontSize="6" fontWeight="700">
-            {plotCount} PLOT · {openCount} OPEN / ROAD
-          </text>
-        </g>
-      )}
     </g>
   );
 }

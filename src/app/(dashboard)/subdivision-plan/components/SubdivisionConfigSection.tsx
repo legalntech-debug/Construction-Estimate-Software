@@ -2,7 +2,10 @@
 
 import React from "react";
 // ✅ Rasta theek kiya gaya hai
-import { PlotDimensions, PlotShape } from "../subdivisionTypes";
+import { Corner, PlotDimensions, PlotShape } from "../subdivisionTypes";
+import DimInput from "../../construction-plan/components/DimInput";
+import LShapeBlueprint from "./LShapeBlueprint";
+import { completeQuadSides } from "../../construction-plan/engine/plotShapeFit";
 
 interface SubdivisionConfigSectionProps {
   measurementUnit: "FEET" | "METERS";
@@ -30,6 +33,9 @@ interface SubdivisionConfigSectionProps {
   handleResetDimensions: () => void;
   isMultiDimShape: boolean;
   calculatedNetArea?: number;
+  /** L-SHAPE: the corner that is cut out. */
+  notchCorner?: Corner;
+  setNotchCorner?: (c: Corner) => void;
 }
 
 const safeValue = (val: number | undefined) => (val === 0 || val === undefined ? "" : val);
@@ -60,10 +66,19 @@ export default function SubdivisionConfigSection({
   handleResetDimensions,
   isMultiDimShape,
   calculatedNetArea = 0,
+  notchCorner = "TR",
+  setNotchCorner,
 }: SubdivisionConfigSectionProps) {
   const isRoadSelected = Boolean(roadFacingOption && roadFacingOption.trim() !== "");
   const isShapeSelected = isRoadSelected && Boolean(plotShape && plotShape.trim() !== "");
-  const isRectangle = (plotShape as string).toUpperCase() === "RECTANGLE";
+  const shapeUp = String(plotShape || "").toUpperCase();
+  const isRectangle = shapeUp === "RECTANGLE";
+  const isLShape = shapeUp.includes("L-SHAPE");
+  const isSquare = shapeUp === "SQUARE";
+  const quadAuto = !isLShape && !isRectangle && !isSquare
+    ? completeQuadSides(Number(plotDimensions.A) || 0, Number(plotDimensions.B) || 0, Number(plotDimensions.C) || 0, Number(plotDimensions.D) || 0).auto
+    : null;
+  const isFree = shapeUp === "POLYGON" || shapeUp === "IRREGULAR";
 
   const onResetClick = () => {
     const confirmed = window.confirm("Are you sure you want to reset plot?");
@@ -165,56 +180,74 @@ export default function SubdivisionConfigSection({
             <div className="flex items-center justify-center bg-gray-50 border border-dashed border-gray-400 p-8 text-center text-gray-500 font-bold text-sm min-h-[200px]">
               🔒 Select Road & Plot Shape first.
             </div>
+          ) : isFree ? (
+            <div className="flex items-center justify-center bg-gray-50 border border-dashed border-gray-400 p-6 text-center text-gray-700 font-bold text-xs min-h-[120px]">
+              IRREGULAR LAND — enter the corners (or four sides + diagonal) in the PLOT SHAPE box below. The area is calculated from them.
+            </div>
           ) : (
+            isLShape ? (
+              <LShapeBlueprint plotShape={String(plotShape)} plotDimensions={plotDimensions} updateDimensionPart={updateDimensionPart} />
+            ) : (
             <div className="space-y-3 bg-gray-50 p-3 border border-black">
               {[
-                { key: "A", label: "SIDE A", sub: "FRONT WIDTH" },
-                ...(isRectangle ? [] : [{ key: "B", label: "SIDE B", sub: "REAR WIDTH" }]),
-                { key: "C", label: "SIDE C", sub: "RIGHT DEPTH" },
-                ...(isRectangle ? [] : [{ key: "D", label: "SIDE D", sub: "LEFT DEPTH" }]),
+                { key: "A", label: "SIDE A", sub: "MAIN FRONT WIDTH (ROAD SIDE)" },
+                ...(isRectangle || isSquare ? [] : [{ key: "B", label: "SIDE B", sub: "REAR WIDTH" }]),
+                { key: "C", label: "SIDE C", sub: isSquare ? "ALL SIDES EQUAL" : "LEFT DEPTH" },
+                ...(isRectangle || isSquare ? [] : [{ key: "D", label: "SIDE D", sub: "RIGHT DEPTH" }]),
               ].map((item) => (
                 <div key={item.key} className="border border-black p-2.5 bg-white">
                   <div className="flex justify-between items-center mb-1">
                     <span className="font-black text-xs">{item.label}</span>
-                    <span className="text-[10px] text-gray-500 font-bold">{item.sub}</span>
+                    <span className="text-[10px] text-gray-500 font-bold">
+                      {item.sub}{quadAuto === item.key ? " · AUTO-CALCULATED" : ""}
+                    </span>
                   </div>
                   {measurementUnit === "FEET" ? (
                     <div className="grid grid-cols-2 gap-2">
                       <div className="flex items-center">
-                        <input
-                          type="number"
-                          min={0}
-                          value={safeValue(dimDetails[item.key]?.ft)}
-                          onChange={(e) => updateDimensionPart(item.key as any, "ft", Number(e.target.value))}
-                          className="w-full border border-black p-2 text-center text-sm font-bold"
+                        <DimInput
+                          ariaLabel={`Side ${item.key} feet`}
+                          value={dimDetails[item.key]?.ft}
+                          onCommit={(v) => updateDimensionPart(item.key as any, "ft", v)}
+                          className="w-full border border-black p-2 text-center text-sm font-bold bg-white"
                         />
                         <span className="ml-1 text-xs font-bold">FT</span>
                       </div>
                       <div className="flex items-center">
-                        <input
-                          type="number"
-                          min={0}
-                          max={11}
-                          value={safeValue(dimDetails[item.key]?.in)}
-                          onChange={(e) => updateDimensionPart(item.key as any, "in", Number(e.target.value))}
-                          className="w-full border border-black p-2 text-center text-sm font-bold"
+                        <DimInput
+                          ariaLabel={`Side ${item.key} inches`}
+                          value={dimDetails[item.key]?.in}
+                          onCommit={(v) => updateDimensionPart(item.key as any, "in", Math.min(11.99, v))}
+                          className="w-full border border-black p-2 text-center text-sm font-bold bg-white"
                         />
                         <span className="ml-1 text-xs font-bold">IN</span>
                       </div>
                     </div>
                   ) : (
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={safeValue(plotDimensions[item.key])}
-                      onChange={(e) => updateDimensionPart(item.key as any, "ft", Number(e.target.value))}
-                      className="w-full border border-black p-2 text-center text-sm font-bold"
-                    />
+                    <div className="flex items-center">
+                      <DimInput
+                        ariaLabel={`Side ${item.key} metres`}
+                        value={plotDimensions[item.key]}
+                        onCommit={(v) => updateDimensionPart(item.key as any, "ft", v)}
+                        className="w-full border border-black p-2 text-center text-sm font-bold bg-white"
+                      />
+                      <span className="ml-1 text-xs font-bold">M</span>
+                    </div>
                   )}
                 </div>
               ))}
+              {(isRectangle || isSquare) && (
+                <div className="p-2 bg-blue-50 border border-blue-300 text-[11px] font-bold text-blue-800 text-center">
+                  💡 {isSquare ? "Square" : "Rectangle"} mode: opposite sides are synced automatically. Choose TRAPEZOIDAL for unequal sides.
+                </div>
+              )}
+              {!isRectangle && !isSquare && (
+                <div className="p-2 bg-blue-50 border border-blue-300 text-[11px] font-bold text-blue-800 text-center">
+                  💡 Leave ONE side blank and it is calculated from the other three.
+                </div>
+              )}
             </div>
+            )
           )}
         </div>
 

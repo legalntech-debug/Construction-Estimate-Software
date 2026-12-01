@@ -1,9 +1,20 @@
 "use client";
 
-import React from "react";
+import React, { useMemo, useState } from "react";
+import CadViewModal from "./CadViewModal";
+import SubdivisionSketch from "./SubdivisionSketch";
+import { CadWorkspaceContext, useCadWorkspace } from "./cadWorkspace";
 import TemplateLayoutEditor from "./TemplateLayoutEditor";
 import ManualLayoutEditor from "./ManualLayoutEditor";
-import { ManualConfig, TemplateConfig, defaultTemplateConfig } from "../subdivisionLayouts";
+import {
+  ManualConfig,
+  OutlineLike,
+  TemplateConfig,
+  bandsTemplateFromPieces,
+  defaultTemplateConfig,
+  manualFromPieces,
+} from "../subdivisionLayouts";
+import { generateSubdivision, MAX_GRID_SIDE, MAX_SIMPLE_PIECES } from "../subdivisionGenerate";
 
 export interface CustomPieceDef {
   label: string;
@@ -50,6 +61,8 @@ interface SimpleSubdivisionInputProps {
   measurementUnit: "FEET" | "METERS";
   plotWidthFt: number;
   plotLengthFt: number;
+  /** Real boundary of an irregular plot (layouts are built on its bounding box and trimmed to it). */
+  outline?: OutlineLike | null;
 }
 
 const DEFAULT_LABELS = [
@@ -64,8 +77,23 @@ export default function SimpleSubdivisionInput({
   measurementUnit,
   plotWidthFt,
   plotLengthFt,
+  outline = null,
 }: SimpleSubdivisionInputProps) {
   const unit = measurementUnit === "FEET" ? "ft" : "m";
+
+  // ── CAD workspace: zoomable drawing + this same editor beside it ──
+  const ws = useCadWorkspace();
+  const [cadOpen, setCadOpen] = useState(false);
+  const cadBuild = useMemo(
+    () => (cadOpen ? generateSubdivision(plotWidthFt, plotLengthFt, value, measurementUnit, outline) : null),
+    [cadOpen, plotWidthFt, plotLengthFt, value, measurementUnit, outline]
+  );
+  const cadAspect = (() => {
+    const W = Math.max(plotWidthFt, 1);
+    const D = Math.max(plotLengthFt, 1);
+    const sc = Math.min(520 / W, 340 / D);
+    return (54 + W * sc + 16) / (44 + D * sc + 16);
+  })();
 
   const mode: SubdivisionMode = value.mode || "SIMPLE";
   const customPieces: CustomPieceDef[] = value.customPieces || [];
@@ -81,7 +109,7 @@ export default function SimpleSubdivisionInput({
   };
 
   const ensureCount = (count: number) => {
-    const newCount = Math.max(2, Math.min(20, count));
+    const newCount = Math.max(2, Math.min(MAX_SIMPLE_PIECES, count));
     const existing = customPieces.slice(0, newCount);
     while (existing.length < newCount) {
       const idx = existing.length;
@@ -95,7 +123,7 @@ export default function SimpleSubdivisionInput({
   };
 
   const updateCount = (newCount: number) => {
-    const count = Math.max(2, Math.min(20, newCount));
+    const count = Math.max(2, Math.min(MAX_SIMPLE_PIECES, newCount));
     const updatedPieces = ensureCount(count);
     onChange({ ...value, count, customPieces: updatedPieces });
   };
@@ -143,18 +171,39 @@ export default function SimpleSubdivisionInput({
     onChange({ ...value, mode: next });
   };
 
+  // Any ready-made layout can be opened in the unlimited ROWS + ROADS editor
+  // (more plots, more rows, roads, garden, own names and sizes). A layout that is not made of
+  // clean rows / columns is handed to the MANUAL editor instead.
+  const customiseLayout = () => {
+    const built = generateSubdivision(plotWidthFt, plotLengthFt, value, measurementUnit, null);
+    const converted = bandsTemplateFromPieces(built.pieces, plotWidthFt, plotLengthFt, measurementUnit);
+    if (converted) onChange({ ...value, mode: "TEMPLATE", template: converted });
+    else onChange({ ...value, mode: "MANUAL", manual: manualFromPieces(built.pieces) });
+  };
+  const isClassicMode = mode === "SIMPLE" || mode === "CORNER" || mode === "WITH_ROAD" || mode === "CUSTOM_GRID";
+
   return (
+    <CadWorkspaceContext.Provider value={ws.inCad ? ws : { inCad: false, open: () => setCadOpen(true) }}>
     <div className="border-2 border-black mb-4 bg-white">
-      <div className="bg-slate-800 text-white p-3 font-black text-base">
-        3. SUBDIVISION LAYOUT — SPLIT THE PLOT INTO PIECES
+      <div className="bg-slate-800 text-white p-2 sm:p-3 font-black text-sm sm:text-base flex flex-wrap items-center justify-between gap-2">
+        <span>{ws.inCad ? "SUBDIVISION LAYOUT" : "3. SUBDIVISION LAYOUT — SPLIT THE PLOT INTO PIECES"}</span>
+        {!ws.inCad && (
+          <button
+            type="button"
+            onClick={() => setCadOpen(true)}
+            className="bg-yellow-400 text-black hover:bg-yellow-300 px-3 py-1.5 text-xs font-black cursor-pointer rounded-sm w-full sm:w-auto"
+          >
+            🖥 EDIT IN CAD VIEW (ZOOM IN / OUT)
+          </button>
+        )}
       </div>
 
       {/* ─── MODE SELECTOR ─── */}
-      <div className="p-4 border-b-2 border-black bg-blue-50">
+      <div className="p-3 sm:p-4 border-b-2 border-black bg-blue-50">
         <label className="font-black text-sm block mb-3">
           SUBDIVISION MODE:
         </label>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className={`grid grid-cols-2 gap-2 sm:gap-3 ${ws.inCad ? "sm:grid-cols-3" : "md:grid-cols-3 lg:grid-cols-6"}`}>
           {[
             { val: "SIMPLE", label: "SIMPLE", hint: "Equal or custom sizes" },
             { val: "CORNER", label: "CORNER PLOT", hint: "Split on 2 sides" },
@@ -165,7 +214,7 @@ export default function SimpleSubdivisionInput({
           ].map((opt) => (
             <label
               key={opt.val}
-              className={`flex flex-col items-center gap-1 p-3 border-2 cursor-pointer rounded ${
+              className={`flex flex-col items-center text-center gap-1 p-2 sm:p-3 border-2 cursor-pointer rounded ${
                 mode === opt.val
                   ? "bg-blue-600 text-white border-blue-800"
                   : "bg-white border-black"
@@ -187,6 +236,23 @@ export default function SimpleSubdivisionInput({
         </div>
       </div>
 
+      {isClassicMode && (
+        <div className="px-4 py-3 border-b-2 border-black bg-gray-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="text-[11px] font-bold leading-snug">
+            Need more rows, a road between rows, a garden / remaining land, or your own name and size for every plot?
+            <br />
+            Open this layout in the <span className="underline">ROWS + ROADS editor</span> — the plots drawn now are kept.
+          </div>
+          <button
+            type="button"
+            onClick={customiseLayout}
+            className="border-2 border-black bg-black text-white hover:bg-white hover:text-black px-3 py-2 text-xs font-black cursor-pointer transition"
+          >
+            ✚ ADD MORE ROWS / PLOTS / ROADS
+          </button>
+        </div>
+      )}
+
       {/* ═══════════════════════════════════════════════════ */}
       {/* MODE 1: SIMPLE                                      */}
       {/* ═══════════════════════════════════════════════════ */}
@@ -201,7 +267,7 @@ export default function SimpleSubdivisionInput({
                 <input
                   type="number"
                   min={2}
-                  max={20}
+                  max={MAX_SIMPLE_PIECES}
                   value={value.count}
                   onChange={(e) => updateCount(Number(e.target.value) || 2)}
                   className="w-full border-2 border-black p-3 text-center font-black text-2xl"
@@ -424,14 +490,14 @@ export default function SimpleSubdivisionInput({
                 <input
                   type="number"
                   min={1}
-                  max={10}
+                  max={MAX_GRID_SIDE}
                   value={corner.side1Pieces}
                   onChange={(e) =>
                     onChange({
                       ...value,
                       corner: {
                         ...corner,
-                        side1Pieces: Math.max(1, Number(e.target.value) || 1),
+                        side1Pieces: Math.max(1, Math.min(MAX_GRID_SIDE, Number(e.target.value) || 1)),
                       },
                     })
                   }
@@ -452,14 +518,14 @@ export default function SimpleSubdivisionInput({
                 <input
                   type="number"
                   min={1}
-                  max={10}
+                  max={MAX_GRID_SIDE}
                   value={corner.side2Pieces}
                   onChange={(e) =>
                     onChange({
                       ...value,
                       corner: {
                         ...corner,
-                        side2Pieces: Math.max(1, Number(e.target.value) || 1),
+                        side2Pieces: Math.max(1, Math.min(MAX_GRID_SIDE, Number(e.target.value) || 1)),
                       },
                     })
                   }
@@ -567,7 +633,7 @@ export default function SimpleSubdivisionInput({
                 <input
                   type="number"
                   min={3}
-                  max={30}
+                  max={MAX_SIMPLE_PIECES}
                   value={road.roadWidthFt}
                   onChange={(e) =>
                     onChange({
@@ -597,7 +663,7 @@ export default function SimpleSubdivisionInput({
               <input
                 type="number"
                 min={1}
-                max={10}
+                max={MAX_GRID_SIDE}
                 value={value.count}
                 onChange={(e) =>
                   onChange({ ...value, count: Math.max(1, Number(e.target.value) || 1) })
@@ -642,14 +708,14 @@ export default function SimpleSubdivisionInput({
               <input
                 type="number"
                 min={1}
-                max={10}
+                max={MAX_GRID_SIDE}
                 value={corner.side2Pieces}
                 onChange={(e) =>
                   onChange({
                     ...value,
                     corner: {
                       ...corner,
-                      side2Pieces: Math.max(1, Number(e.target.value) || 1),
+                      side2Pieces: Math.max(1, Math.min(MAX_GRID_SIDE, Number(e.target.value) || 1)),
                     },
                   })
                 }
@@ -662,14 +728,14 @@ export default function SimpleSubdivisionInput({
               <input
                 type="number"
                 min={1}
-                max={10}
+                max={MAX_GRID_SIDE}
                 value={corner.side1Pieces}
                 onChange={(e) =>
                   onChange({
                     ...value,
                     corner: {
                       ...corner,
-                      side1Pieces: Math.max(1, Number(e.target.value) || 1),
+                      side1Pieces: Math.max(1, Math.min(MAX_GRID_SIDE, Number(e.target.value) || 1)),
                     },
                   })
                 }
@@ -706,6 +772,8 @@ export default function SimpleSubdivisionInput({
           plotW={plotWidthFt}
           plotD={plotLengthFt}
           unit={measurementUnit}
+          outline={outline}
+          onSwitchToManual={(m) => onChange({ ...value, mode: "MANUAL", manual: m })}
         />
       )}
 
@@ -719,6 +787,7 @@ export default function SimpleSubdivisionInput({
           plotW={plotWidthFt}
           plotD={plotLengthFt}
           unit={measurementUnit}
+          outline={outline}
         />
       )}
 
@@ -742,13 +811,46 @@ export default function SimpleSubdivisionInput({
             <> — {corner.side1Pieces} × {corner.side2Pieces} grid</>
           )}
           {mode === "TEMPLATE" && value.template && (
-            <> — {value.template.id.replace(/_/g, " ")} pattern</>
+            <> — {value.template.id === "BANDS" ? "ROWS + ROADS" : value.template.id.replace(/_/g, " ")} pattern</>
           )}
           {mode === "MANUAL" && (
             <> — {(value.manual?.pieces || []).length} pieces drawn manually</>
           )}
         </div>
       </div>
+
+      <CadViewModal
+        open={cadOpen && !ws.inCad}
+        onClose={() => setCadOpen(false)}
+        title="CAD VIEW — SUBDIVISION LAYOUT"
+        aspect={cadAspect}
+        panelTitle="EDIT SUBDIVISION — PLOTS, ROWS, ROADS"
+        status={`PLOT ${plotWidthFt.toFixed(2)} × ${plotLengthFt.toFixed(2)} ${unit.toUpperCase()} · ${cadBuild ? cadBuild.pieces.filter((p) => p.kind === "PLOT").length : 0} PLOTS · ${cadBuild ? cadBuild.pieces.length : 0} PIECES`}
+        panel={
+          <CadWorkspaceContext.Provider value={{ inCad: true }}>
+            <SimpleSubdivisionInput
+              value={value}
+              onChange={onChange}
+              measurementUnit={measurementUnit}
+              plotWidthFt={plotWidthFt}
+              plotLengthFt={plotLengthFt}
+              outline={outline}
+            />
+          </CadWorkspaceContext.Provider>
+        }
+      >
+        {cadBuild && (
+          <SubdivisionSketch
+            plotW={plotWidthFt}
+            plotD={plotLengthFt}
+            pieces={cadBuild.pieces}
+            unit={measurementUnit}
+            idPrefix="cadws"
+            outline={outline ? (outline as any).polygon ?? null : null}
+          />
+        )}
+      </CadViewModal>
     </div>
+    </CadWorkspaceContext.Provider>
   );
 }

@@ -7,6 +7,7 @@ import HistoryModal from "../../components/HistoryModal";
 
 // ✅ NEW: Construction Plan reopen handler (separate utility)
 import { handleConstructionPlanReopen } from "./components/handleConstructionPlanReopen";
+import { handleSubdivisionPlanReopen } from "./components/handleSubdivisionPlanReopen";
 // ✅ NEW: fast list loading helpers
 import {
   MIS_LIST_COLS,
@@ -273,6 +274,14 @@ export default function ReopenOldCase() {
       caseTypeUpper === "CONSTRUCTION PLAN"
     ) {
       handleConstructionPlanReopen({ record, router });
+      return;
+    }
+
+    // ============================================================
+    // SUBDIVISION_PLAN — refill the subdivision input form
+    // ============================================================
+    if (caseTypeUpper.includes("SUBDIVISION_PLAN") || caseTypeUpper === "SUBDIVISION PLAN" || caseTypeUpper === "LAYOUT PLAN") {
+      handleSubdivisionPlanReopen({ record, router });
       return;
     }
 

@@ -654,14 +654,19 @@ function WalletLedgerContent() {
     if (calculatedTx.length > 0) {
       const latestBalance = calculatedTx[0].balance_after;
       
-      await supabaseClient
-        .from('profiles')
-        .update({ wallet_balance: latestBalance })
-        .eq('id', selectedUserId);
+      // Only the ALL-TIME ledger may be saved as the wallet balance. With a month / date filter this number is partial.
+      if (!startDate && !endDate) {
+        await supabaseClient
+          .from('profiles')
+          .update({ wallet_balance: latestBalance })
+          .eq('id', selectedUserId);
+      }
 
-      setTargetProfile(prev => prev ? { ...prev, wallet_balance: latestBalance } : prev);
-      if (selectedUserId === profile?.id) {
-        setProfile(prev => prev ? { ...prev, wallet_balance: latestBalance } : prev);
+      if (!startDate && !endDate) {
+        setTargetProfile(prev => prev ? { ...prev, wallet_balance: latestBalance } : prev);
+        if (selectedUserId === profile?.id) {
+          setProfile(prev => prev ? { ...prev, wallet_balance: latestBalance } : prev);
+        }
       }
     }
 

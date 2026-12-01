@@ -14,7 +14,10 @@ No React / DOM dependency, so every function can be unit tested.
 ========================================================= */
 
 import type { PieceInfo, Pt } from "./subdivisionTypes";
-import { isAxisRect, lShapePlot, polygonArea, polygonBBox, polygonCentroid, trapezoidPlot } from "./subdivisionEngine";
+import { isAxisRect, lShapePlot, polygonArea, polygonBBox, polygonCentroid, simplifyPolygon, trapezoidPlot } from "./subdivisionEngine";
+import { clipRectToOutline, pointInOrOnPolygon, rectInsideOutline } from "./plotClip";
+import { BandsConfig, buildBandRects, defaultBands } from "./bandLayout";
+import { piecesToBands } from "./bandConvert";
 
 export type MeasurementUnit = "FEET" | "METERS";
 
@@ -62,6 +65,58 @@ const rectPoly = (x: number, y: number, w: number, d: number): Pt[] => [
 ];
 
 /* ---------------------------------------------------------
+   Plot outline (irregular land) + clipping
+--------------------------------------------------------- */
+
+/** The real boundary of the land, in plot coordinates (origin = top-left of its bounding box). */
+export interface OutlineLike {
+  polygon: Pt[];
+  isRect?: boolean;
+  area?: number;
+}
+
+const usableOutline = (o: OutlineLike | null | undefined): o is OutlineLike =>
+  !!o && Array.isArray(o.polygon) && o.polygon.length >= 3 && !o.isRect;
+
+/**
+ * Trims rectangular pieces to the plot outline. Rectangles fully inside stay as they are,
+ * rectangles that cross the boundary are cut (a concave outline can give several parts),
+ * rectangles fully outside are removed. Non-rectangular pieces (manual shapes) are left alone.
+ */
+export function clipSpecsToOutline(specs: PolySpec[], outline: OutlineLike | null | undefined): { specs: PolySpec[]; notes: string[] } {
+  if (!usableOutline(outline)) return { specs, notes: [] };
+  const out: PolySpec[] = [];
+  const notes: string[] = [];
+  for (const s of specs) {
+    if (!isAxisRect(s.polygon)) {
+      out.push(s);
+      continue;
+    }
+    const bb = polygonBBox(s.polygon);
+    const r = { x: bb.minX, y: bb.minY, w: bb.w, d: bb.h };
+    if (rectInsideOutline(r, outline.polygon)) {
+      out.push(s);
+      continue;
+    }
+    const parts = clipRectToOutline(r, outline.polygon);
+    if (parts.length === 0) {
+      notes.push(`"${s.label}" is outside the plot outline and was removed.`);
+      continue;
+    }
+    parts.forEach((poly, k) => {
+      out.push({
+        ...s,
+        id: s.id && parts.length > 1 ? `${s.id}_${k + 1}` : s.id,
+        label: parts.length > 1 ? `${s.label} (${k + 1})` : s.label,
+        polygon: simplifyPolygon(poly),
+      });
+    });
+    notes.push(`"${s.label}" trimmed to the plot outline.`);
+  }
+  return { specs: out, notes };
+}
+
+/* ---------------------------------------------------------
    Layout check (inside plot / overlap / balance area)
 --------------------------------------------------------- */
 
@@ -73,15 +128,24 @@ export interface LayoutCheck {
   ok: boolean;
 }
 
-export function checkLayout(plotW: number, plotD: number, pieces: PieceInfo[], unit: MeasurementUnit): LayoutCheck {
+export function checkLayout(
+  plotW: number,
+  plotD: number,
+  pieces: PieceInfo[],
+  unit: MeasurementUnit,
+  outline: OutlineLike | null = null
+): LayoutCheck {
   const issues: string[] = [];
   const tol = 0.01;
   const u = unit === "METERS" ? "SQ.M" : "SQ.FT";
+  const irregular = usableOutline(outline);
 
   for (const p of pieces) {
     const b = p.bbox;
     if (b.minX < -tol || b.minY < -tol || b.maxX > plotW + tol || b.maxY > plotD + tol) {
       issues.push(`"${p.label}" extends outside the plot boundary.`);
+    } else if (irregular && !pointInOrOnPolygon(p.centroid, outline!.polygon)) {
+      issues.push(`"${p.label}" lies outside the plot outline.`);
     }
   }
 
@@ -96,7 +160,7 @@ export function checkLayout(plotW: number, plotD: number, pieces: PieceInfo[], u
     }
   }
 
-  const plotArea = r2(plotW * plotD);
+  const plotArea = r2(irregular ? Number(outline!.area) || polygonArea(outline!.polygon) : plotW * plotD);
   const allocatedArea = r2(pieces.reduce((s, p) => s + p.area, 0));
   const balanceArea = r2(plotArea - allocatedArea);
   if (balanceArea < -0.5) issues.push(`Pieces total ${allocatedArea} ${u}, which is more than the plot area (${plotArea} ${u}).`);
@@ -108,7 +172,7 @@ export function checkLayout(plotW: number, plotD: number, pieces: PieceInfo[], u
    TEMPLATE MODE
 ========================================================= */
 
-export type TemplateId = "ROW" | "STACK" | "TWO_ROWS" | "CORNER_L" | "CENTRE_ROAD" | "REAR_PASSAGE" | "GRID";
+export type TemplateId = "ROW" | "STACK" | "TWO_ROWS" | "CORNER_L" | "CENTRE_ROAD" | "REAR_PASSAGE" | "GRID" | "BANDS";
 
 export interface TemplatePieceInput {
   label: string;
@@ -123,6 +187,8 @@ export interface TemplateConfig {
   gapFt: number; // road / passage width
   side: "LEFT" | "RIGHT"; // passage side (REAR_PASSAGE) / side column side (CORNER_L)
   pieces: TemplatePieceInput[];
+  /** BANDS pattern: rows of plots, roads, gardens ... stacked one after another. */
+  bands?: BandsConfig;
 }
 
 export interface TemplateMeta {
@@ -141,14 +207,19 @@ export interface TemplateMeta {
   max2: number;
 }
 
+/** Largest number of plots in one row / column of a pattern. */
+export const MAX_TEMPLATE_COUNT = 50;
+export const MAX_TEMPLATE_GRID = 20;
+
 export const TEMPLATE_META: TemplateMeta[] = [
-  { id: "ROW", name: "SIDE BY SIDE", hint: "One row, left to right", count1Label: "NUMBER OF PLOTS", count1: 3, count2: 0, min1: 2, max1: 12, min2: 0, max2: 0 },
-  { id: "STACK", name: "ONE BELOW ANOTHER", hint: "One column, top to bottom", count1Label: "NUMBER OF PLOTS", count1: 3, count2: 0, min1: 2, max1: 12, min2: 0, max2: 0 },
-  { id: "TWO_ROWS", name: "FRONT + BACK ROW", hint: "Two rows, back to back", count1Label: "FRONT ROW PLOTS", count2Label: "BACK ROW PLOTS", count1: 2, count2: 2, min1: 1, max1: 8, min2: 1, max2: 8 },
-  { id: "CORNER_L", name: "CORNER (L-LAYOUT)", hint: "Top row + side column + inner plot", count1Label: "TOP ROW PLOTS", count2Label: "SIDE COLUMN PLOTS", sideLabel: "SIDE COLUMN ON", count1: 3, count2: 2, min1: 1, max1: 8, min2: 1, max2: 8 },
-  { id: "CENTRE_ROAD", name: "ROAD IN THE MIDDLE", hint: "Plots on both sides of an internal road", count1Label: "LEFT SIDE PLOTS", count2Label: "RIGHT SIDE PLOTS", gapLabel: "ROAD WIDTH", count1: 2, count2: 2, min1: 1, max1: 8, min2: 1, max2: 8 },
-  { id: "REAR_PASSAGE", name: "FRONT + REAR WITH PASSAGE", hint: "Back plot reached through a passage", count1Label: "FRONT PLOTS", gapLabel: "PASSAGE WIDTH", sideLabel: "PASSAGE ON", count1: 2, count2: 0, min1: 1, max1: 8, min2: 0, max2: 0 },
-  { id: "GRID", name: "GRID (ROWS × COLUMNS)", hint: "Each plot sized separately", count1Label: "COLUMNS", count2Label: "ROWS", count1: 3, count2: 2, min1: 1, max1: 8, min2: 1, max2: 8 },
+  { id: "ROW", name: "SIDE BY SIDE", hint: "One row, left to right", count1Label: "NUMBER OF PLOTS", count1: 3, count2: 0, min1: 2, max1: 100, min2: 0, max2: 0 },
+  { id: "STACK", name: "ONE BELOW ANOTHER", hint: "One column, top to bottom", count1Label: "NUMBER OF PLOTS", count1: 3, count2: 0, min1: 2, max1: 100, min2: 0, max2: 0 },
+  { id: "TWO_ROWS", name: "FRONT + BACK ROW", hint: "Two rows, back to back", count1Label: "FRONT ROW PLOTS", count2Label: "BACK ROW PLOTS", count1: 2, count2: 2, min1: 1, max1: MAX_TEMPLATE_COUNT, min2: 1, max2: MAX_TEMPLATE_COUNT },
+  { id: "CORNER_L", name: "CORNER (L-LAYOUT)", hint: "Top row + side column + inner plot", count1Label: "TOP ROW PLOTS", count2Label: "SIDE COLUMN PLOTS", sideLabel: "SIDE COLUMN ON", count1: 3, count2: 2, min1: 1, max1: MAX_TEMPLATE_COUNT, min2: 1, max2: MAX_TEMPLATE_COUNT },
+  { id: "CENTRE_ROAD", name: "ROAD IN THE MIDDLE", hint: "Plots on both sides of an internal road", count1Label: "LEFT SIDE PLOTS", count2Label: "RIGHT SIDE PLOTS", gapLabel: "ROAD WIDTH", count1: 2, count2: 2, min1: 1, max1: MAX_TEMPLATE_COUNT, min2: 1, max2: MAX_TEMPLATE_COUNT },
+  { id: "REAR_PASSAGE", name: "FRONT + REAR WITH PASSAGE", hint: "Back plot reached through a passage", count1Label: "FRONT PLOTS", gapLabel: "PASSAGE WIDTH", sideLabel: "PASSAGE ON", count1: 2, count2: 0, min1: 1, max1: MAX_TEMPLATE_COUNT, min2: 0, max2: 0 },
+  { id: "GRID", name: "GRID (ROWS × COLUMNS)", hint: "Each plot sized separately", count1Label: "COLUMNS", count2Label: "ROWS", count1: 3, count2: 2, min1: 1, max1: MAX_TEMPLATE_GRID, min2: 1, max2: MAX_TEMPLATE_GRID },
+  { id: "BANDS", name: "ROWS + ROADS (ANY NUMBER)", hint: "Row, road, row, row, road, garden ... unlimited", count1Label: "", count1: 0, count2: 0, min1: 0, max1: 0, min2: 0, max2: 0 },
 ];
 
 export const getTemplateMeta = (id: TemplateId) => TEMPLATE_META.find((t) => t.id === id) || TEMPLATE_META[0];
@@ -167,6 +238,8 @@ export function templateSlotCount(cfg: TemplateConfig): number {
       return cfg.count1 + 1;
     case "GRID":
       return cfg.count1 * cfg.count2;
+    case "BANDS":
+      return (cfg.bands?.bands || []).reduce((n, b) => n + (b.kind === "PLOTS" ? b.plots.length : 0), 0);
     default:
       return cfg.count1;
   }
@@ -192,6 +265,7 @@ export function slotGroupLabel(cfg: TemplateConfig, i: number): string {
 
 /** Default piece sizes that fill the plot for the chosen template. Existing labels are kept. */
 export function autoFillTemplatePieces(plotW: number, plotD: number, cfg: TemplateConfig): TemplatePieceInput[] {
+  if (cfg.id === "BANDS") return cfg.pieces || [];
   const W = Math.max(0, plotW);
   const D = Math.max(0, plotD);
   const slots = templateSlotCount(cfg);
@@ -247,6 +321,7 @@ export function defaultTemplateConfig(
     side: keep?.side ?? "RIGHT",
     pieces: [],
   };
+  if (id === "BANDS") return { ...base, bands: defaultBands(plotW, plotD, unit) };
   return { ...base, pieces: autoFillTemplatePieces(plotW, plotD, base) };
 }
 
@@ -350,9 +425,75 @@ export function buildTemplateRects(plotW: number, plotD: number, cfg: TemplateCo
   return rects;
 }
 
-export function buildTemplatePieces(plotW: number, plotD: number, cfg: TemplateConfig, unit: MeasurementUnit = "FEET"): PieceInfo[] {
-  const rects = buildTemplateRects(plotW, plotD, cfg, unit);
-  return polysToPieceInfos(rects.map((r) => ({ label: r.label, kind: r.kind, polygon: rectPoly(r.x, r.y, r.w, r.d) })));
+export interface TemplateBuild {
+  pieces: PieceInfo[];
+  /** information (pieces trimmed to the outline ...) */
+  notes: string[];
+  /** problems (a row wider than the plot ...) */
+  issues: string[];
+}
+
+/** Builds the pieces of any template pattern (incl. ROWS + ROADS) and trims them to the plot outline. */
+export function buildTemplateResult(
+  plotW: number,
+  plotD: number,
+  cfg: TemplateConfig,
+  unit: MeasurementUnit = "FEET",
+  outline: OutlineLike | null = null
+): TemplateBuild {
+  let specs: PolySpec[];
+  let issues: string[] = [];
+  if (cfg.id === "BANDS") {
+    const built = buildBandRects(plotW, plotD, cfg.bands || defaultBands(plotW, plotD, unit), unit);
+    specs = built.rects.map((r) => ({ label: r.label, kind: r.kind, polygon: rectPoly(r.x, r.y, r.w, r.d) }));
+    issues = built.issues;
+  } else {
+    specs = buildTemplateRects(plotW, plotD, cfg, unit).map((r) => ({ label: r.label, kind: r.kind, polygon: rectPoly(r.x, r.y, r.w, r.d) }));
+  }
+  const clipped = clipSpecsToOutline(specs, outline);
+  return { pieces: polysToPieceInfos(clipped.specs), notes: clipped.notes, issues };
+}
+
+export function buildTemplatePieces(
+  plotW: number,
+  plotD: number,
+  cfg: TemplateConfig,
+  unit: MeasurementUnit = "FEET",
+  outline: OutlineLike | null = null
+): PieceInfo[] {
+  return buildTemplateResult(plotW, plotD, cfg, unit, outline).pieces;
+}
+
+/* ---------------------------------------------------------
+   Convert any ready-made layout into an editable one
+--------------------------------------------------------- */
+
+/** ROWS + ROADS template built from ready pieces; null when the pieces do not form clean rows / columns. */
+export function bandsTemplateFromPieces(pieces: PieceInfo[], plotW: number, plotD: number, unit: MeasurementUnit = "FEET"): TemplateConfig | null {
+  const bands = piecesToBands(pieces, plotW, plotD);
+  if (!bands) return null;
+  return { id: "BANDS", count1: 0, count2: 0, gapFt: unit === "METERS" ? 3 : 10, side: "RIGHT", pieces: [], bands };
+}
+
+/** MANUAL config holding the given pieces (rectangles stay rectangles, everything else becomes a polygon). */
+export function manualFromPieces(pieces: PieceInfo[]): ManualConfig {
+  const defs: ManualPieceDef[] = pieces.map((p) => {
+    const road = /^(ROAD|PASSAGE)/i.test((p.label || "").trim());
+    const kind: ManualKind = p.kind === "PLOT" ? "PLOT" : road ? "ROAD" : "OPEN";
+    const auto = /^PLOT\s+[A-Z0-9]+$/i.test((p.label || "").trim());
+    const base: ManualPieceDef = {
+      uid: newManualUid(),
+      label: auto ? "" : p.label,
+      kind,
+      shape: p.isRect ? "RECT" : "POLY",
+      x: r2(p.bbox.minX),
+      y: r2(p.bbox.minY),
+      w: r2(p.bbox.w),
+      d: r2(p.bbox.h),
+    };
+    return p.isRect ? base : { ...base, points: p.polygon.map((q) => ({ x: r2(q.x), y: r2(q.y) })) };
+  });
+  return { pieces: defs };
 }
 
 /* =========================================================
@@ -452,9 +593,16 @@ export function newManualPiece(plotW: number, plotD: number, shape: ManualShape 
    Entry point used by the preview page
 ========================================================= */
 
-export function generateCustomLayoutPieces(plotW: number, plotD: number, config: any, unit: MeasurementUnit = "FEET"): PieceInfo[] {
+export function generateCustomLayoutPieces(
+  plotW: number,
+  plotD: number,
+  config: any,
+  unit: MeasurementUnit = "FEET",
+  outline: OutlineLike | null = null
+): PieceInfo[] {
   if (!config) return [];
-  if (config.mode === "TEMPLATE" && config.template) return buildTemplatePieces(plotW, plotD, config.template as TemplateConfig, unit);
+  if (config.mode === "TEMPLATE" && config.template) return buildTemplatePieces(plotW, plotD, config.template as TemplateConfig, unit, outline);
+  // MANUAL pieces are placed by the user exactly where they want them, so they are not trimmed
   if (config.mode === "MANUAL" && config.manual) return buildManualPieces(config.manual as ManualConfig, unit);
   return [];
 }

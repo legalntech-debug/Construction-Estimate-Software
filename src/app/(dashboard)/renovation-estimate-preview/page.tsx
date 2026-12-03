@@ -7,6 +7,8 @@ import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 import { getItemRate } from "@/lib/pricing";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 
 // The QR code and share link always point to the production verification page
 const VERIFY_BASE_URL = "https://construction-estimate-software.vercel.app";
@@ -662,7 +664,11 @@ export default function RenovationEstimatePreview() {
     }
   };
 
-  const handlePayment = async () => {
+  // "Pay to Print" opens the Wallet / Online chooser (PaymentMethodModal). Both methods end in handleSaveAndFinalize,
+  // which is what debits the wallet ledger.
+  const handlePayment = () => { setShowPayModal(true); };
+
+  const startOnlinePayment = async (verifiedCharge: number) => {
     try {
       if (!(window as any).Razorpay) {
         await new Promise((resolve) => {
@@ -674,7 +680,8 @@ export default function RenovationEstimatePreview() {
       }
 
       // Use the dynamic price from the pricing configuration
-      const dynamicAmount = gatewayFeeAmount || 21;
+      // The charge verified by the server (pricing table), never a number from the browser
+      const dynamicAmount = verifiedCharge;
 
       const res = await fetch("/api/analyze/payment/create-order", {
         method: "POST",
@@ -734,6 +741,19 @@ export default function RenovationEstimatePreview() {
       console.error("Payment Error:", err);
       alert("Payment initialization failed. Please try again.");
     }
+  };
+
+  // Wallet payment: nothing is marked paid until the record is really saved (the save is the wallet debit)
+  const payFromWallet = async (verifiedCharge: number) => {
+    const response = walletPaymentResponse();
+    const saved = await handleSaveAndFinalize({
+      p_payment_status: 'paid',
+      p_order_id: response.razorpay_order_id,
+      p_payment_id: response.razorpay_payment_id,
+      p_user_payment: verifiedCharge,
+    });
+    if (!saved) throw new Error("The estimate could not be saved, so nothing was charged. Please try again.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   useEffect(() => {
@@ -1908,6 +1928,18 @@ return (
     className="print-shell"
     style={isMobilePreview ? { display: "flex", flexDirection: "column", alignItems: "center", overflowX: "hidden", padding: "8px 0", background: "#f3f4f6", minHeight: "100vh" } : undefined}
   >
+    <PaymentMethodModal
+      open={showPayModal}
+      onClose={() => setShowPayModal(false)}
+      serviceName="Renovation Estimate"
+      pricingItem="estimate"
+      state={currentUser?.state || estimateStateName || estimate?.state_name || "MADHYA PRADESH"}
+      claimedCharge={gatewayFeeAmount}
+      onPayOnline={startOnlinePayment}
+      onPayWallet={payFromWallet}
+      // Keep the entered data: the unmount cleanup must not clear it while the user recharges
+      onBeforeRecharge={() => { goingToFormRef.current = true; }}
+    />
     {isMobilePreview && <div className="no-print w-full px-3">{noticesBlock}</div>}
     <div
       className="preview-scale-box"

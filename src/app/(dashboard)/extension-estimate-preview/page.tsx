@@ -8,6 +8,8 @@ import "./print.css";
 import { QRCodeSVG } from 'qrcode.react';
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 import { getItemRate } from "@/lib/pricing";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 import PaymentBanner from "./components/PaymentBanner";
 
 const slabConfig: any = {
@@ -73,6 +75,7 @@ export default function ExtensionEstimatePreviewPage() {
   const [validationReason, setValidationReason] = useState("");
   const [isCheckingHistory, setIsCheckingHistory] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [showPayModal, setShowPayModal] = useState(false);
 
   const [useCustomLetterhead, setUseCustomLetterhead] = useState(false);
   const [customHeaderTitle, setCustomHeaderTitle] = useState('');
@@ -312,7 +315,11 @@ export default function ExtensionEstimatePreviewPage() {
     }
   };
 
-  const handlePayment = async () => {
+  // "Pay to Print" opens the Wallet / Online chooser (PaymentMethodModal). Both methods end in handleSaveAndFinalize,
+  // which is what debits the wallet ledger.
+  const handlePayment = () => { setShowPayModal(true); };
+
+  const startOnlinePayment = async (verifiedCharge: number) => {
     try {
       if (!(window as any).Razorpay) {
         await new Promise((resolve) => {
@@ -324,7 +331,8 @@ export default function ExtensionEstimatePreviewPage() {
       }
 
       // ✅ FIX: Use dynamic price
-      const dynamicAmount = gatewayFeeAmount || 21;
+      // The charge verified by the server (pricing table), never a number from the browser
+      const dynamicAmount = verifiedCharge;
 
       const res = await fetch("/api/analyze/payment/create-order", {
         method: "POST",
@@ -375,6 +383,19 @@ export default function ExtensionEstimatePreviewPage() {
     } catch (err) {
       alert("Payment initialization failed. Please try again.");
     }
+  };
+
+  // Wallet payment: nothing is marked paid until the record is really saved (the save is the wallet debit)
+  const payFromWallet = async (verifiedCharge: number) => {
+    const response = walletPaymentResponse();
+    const saved = await handleSaveAndFinalize({
+      p_payment_status: 'paid',
+      p_order_id: response.razorpay_order_id,
+      p_payment_id: response.razorpay_payment_id,
+      p_user_payment: verifiedCharge,
+    });
+    if (!saved) throw new Error("The estimate could not be saved, so nothing was charged. Please try again.");
+    setIsAlreadyPaid(true);
   };
 
   useEffect(() => {
@@ -445,19 +466,19 @@ export default function ExtensionEstimatePreviewPage() {
     return data ? Number(data[targetColumn] || 0) : 0;
   };
 
-  const handleSaveAndFinalize = async (paymentData?: any) => {
+  const handleSaveAndFinalize = async (paymentData?: any): Promise<boolean> => {
     const isAuthorized = userCategory === 'ADMIN' || isPaid || paymentData;
     if (!isAuthorized) {
       alert(`Payment of ₹${gatewayFeeAmount}/- is required to save and print.`);
       handlePayment();
-      return;
+      return false;
     }
 
-    if (isSaving) return;
+    if (isSaving) return false;
 
     const now = new Date();
     const userId = currentUser?.id;
-    if (!userId) { alert("User ID not found!"); return; }
+    if (!userId) { alert("User ID not found!"); return false; }
 
     try {
       setIsSaving(true);
@@ -499,7 +520,7 @@ export default function ExtensionEstimatePreviewPage() {
             skipNewRefGeneration = true;
           } else {
             setIsSaving(false);
-            return;
+            return false;
           }
         }
       }
@@ -577,9 +598,12 @@ export default function ExtensionEstimatePreviewPage() {
         localStorage.removeItem("extensionEstimatePreview");
         alert(`Saved successfully! Ref: ${result.ref_no}`);
         setTimeout(() => window.print(), 500);
+        return true;
       }
+      return false;
     } catch (error: any) {
       alert("Error: " + (error.message || "Failed to save data"));
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -1122,6 +1146,16 @@ export default function ExtensionEstimatePreviewPage() {
 
   return (
     <div className="print-area print-page p-10 bg-white min-h-screen relative">
+      <PaymentMethodModal
+        open={showPayModal}
+        onClose={() => setShowPayModal(false)}
+        serviceName="Extension Estimate"
+        pricingItem="estimate"
+        state={currentUser?.state || estimateStateName || estimate?.state_name || "MADHYA PRADESH"}
+        claimedCharge={gatewayFeeAmount}
+        onPayOnline={startOnlinePayment}
+        onPayWallet={payFromWallet}
+      />
       {(!isPaid && !isAlreadyPaid && userCategory !== 'ADMIN' && (!estimate?.id || estimate?.id === "temp-id" || !estimate?.ref_no)) && (
         <div className="draft-watermark no-print">DRAFT</div>
       )}

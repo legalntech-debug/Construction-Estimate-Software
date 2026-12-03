@@ -11,7 +11,6 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { supabase } from "@/lib/supabase";
 import {
@@ -27,6 +26,8 @@ import {
   autoUpdatePaidRecord,
   ServiceRecordPayload,
 } from "@/lib/service-records";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 
 // ============================================================
 // CONSTANTS — 60-day / 15% policy (yaha badlo, poori app me apply hoga)
@@ -186,74 +187,9 @@ async function ensureFeeColumns(
   }
 }
 
-// ============================================================
-// WALLET GATE — runs only before a NEW ref no. / new payment is started.
-// Reprints of an already paid record (same data / minor change) never reach it.
-// ============================================================
-const MIN_RECHARGE = 100; // Platform minimum recharge amount (INR)
-
-type WalletBlock = { charge: number; balance: number; state: string };
-
-// Flat shape on purpose: discriminated-union narrowing on a boolean flag
-// does not work when "strict" is disabled in tsconfig.
-type WalletGateResult = {
-  allowed: boolean;
-  block?: WalletBlock;
-  message?: string;
-};
-
-/**
- * Verifies that the logged-in user's wallet balance covers the service charge
- * configured in the pricing table for the user's own (profile) state.
- * Fails closed: if the balance cannot be verified, the user is not allowed to proceed.
- */
-async function verifyWalletForNewRef(args: {
-  userId?: string | null;
-  fallbackState: string;
-  pricingItem: string;
-  userCategory: string;
-  amountOverride?: number;
-}): Promise<WalletGateResult> {
-  const { userId, fallbackState, pricingItem, userCategory, amountOverride } = args;
-
-  if (!userId) {
-    return { allowed: false, message: "Session expired. Please log in again to continue." };
-  }
-
-  try {
-    const { data: profile, error } = await supabase
-      .from("profiles")
-      .select("role, plan_type, wallet_balance, state")
-      .eq("id", userId)
-      .maybeSingle();
-
-    if (error || !profile) {
-      console.error("[WALLET GATE] Profile fetch failed:", error);
-      return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
-    }
-
-    // Admin and premium accounts are exempt (same rule as WalletGuard)
-    const isAdminRole = String(profile.role || "").toLowerCase() === "admin";
-    const isPremium = String(profile.plan_type || "").toUpperCase().includes("PREMIUM");
-    if (isAdminRole || isPremium) return { allowed: true };
-
-    const state = String(profile.state || fallbackState || "").toUpperCase().trim();
-    const balance = Number(profile.wallet_balance ?? 0);
-
-    // Same pricing source as the pay button, so the gate never disagrees with the price shown
-    const row = await fetchPricingRow(pricingItem, state, userCategory);
-    const charge = Number(amountOverride ?? getDisplayPricing(row).price ?? 0);
-
-    console.log("[WALLET GATE]", { userId, state, balance, charge });
-
-    if (!charge || charge <= 0 || balance >= charge) return { allowed: true };
-
-    return { allowed: false, block: { charge, balance, state } };
-  } catch (err) {
-    console.error("[WALLET GATE] Unexpected error:", err);
-    return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
-  }
-}
+// WALLET / ONLINE CHOICE — the balance check and the charge are verified on the SERVER
+// (<PaymentMethodModal> + /api/wallet/quote). Only reached when a NEW ref no. / new payment is needed;
+// reprints of an already paid record (same data / minor change) never get here.
 
 interface PaymentGatewayProps {
   refNo: string;
@@ -301,8 +237,7 @@ export default function PaymentGateway({
   buttonClassName,
 }: PaymentGatewayProps) {
   const { currentUser } = useAuth();
-  const router = useRouter();
-  const [walletBlock, setWalletBlock] = useState<WalletBlock | null>(null);
+  const [showPayModal, setShowPayModal] = useState(false);
   // Ref no. paid in this browser session (skips re-verification right after a successful payment)
   const paidThisSessionRef = useRef<string | null>(null);
   const [scriptLoaded, setScriptLoaded] = useState(false);
@@ -619,39 +554,112 @@ export default function PaymentGateway({
       return;
     }
 
-    // STEP 4: VALIDATIONS
-    if (!scriptLoaded) {
-      setPaymentError("Payment gateway is loading. Please wait...");
-      return;
-    }
+    // STEP 4: a new payment is needed -> open the Wallet / Online chooser.
+    // (The gateway script is only needed for the online option and is checked there.)
     if (!refNo && !effectiveRefNo) {
       setPaymentError("Reference number is missing.");
       return;
     }
-
-    // STEP 4.5: WALLET GATE
-    // Reaching this point means a new ref no. / new payment is required
-    // (fresh case, major change, or expired record). Block if the wallet
-    // balance is below the service charge for the user's state.
-    setPaymentLoading(true);
     setPaymentError("");
-    setWalletBlock(null);
+    setShowPayModal(true);
+  }, [
+    isPaid,
+    reuseStatus,
+    isAdminUser,
+    refNo,
+    effectiveRefNo,
+    caseType,
+    customerName,
+    propertyAddress,
+    clientName,
+    representative,
+    formSnapshot,
+    extraFields,
+    currentUser,
+  ]);
 
-    const gate = await verifyWalletForNewRef({
-      userId: currentUser?.id,
-      fallbackState: stateName,
-      pricingItem,
-      userCategory,
-      amountOverride,
+  // ============================================================
+  // COMMON "payment done" step: Razorpay and the wallet both end here.
+  // createOrUpdateServiceRecord (service_records row with gateway_fee) is what debits the wallet ledger.
+  // viaWallet: if the record is not saved, an error is thrown so NOTHING is charged and the print stays locked.
+  // ============================================================
+  const completeNewPayment = async (
+    response: { razorpay_order_id?: string; razorpay_payment_id: string },
+    charge: number,
+    viaWallet: boolean
+  ) => {
+    const finalRefNo = refNoGenerator ? await refNoGenerator() : (refNo || effectiveRefNo);
+
+    const saved = await createOrUpdateServiceRecord({
+      ref_no: finalRefNo,
+      user_id: currentUser?.id || null,
+      case_type: caseType,
+      payment_status: "paid",
+      platform_payment_status: "paid",
+      user_payment: userServiceFee,
+      gateway_fee: charge,
+      user_service_fee: userServiceFee,
+      razorpay_order_id: response.razorpay_order_id || "DIRECT_PAY",
+      razorpay_payment_id: response.razorpay_payment_id,
+      customer_name: customerName,
+      property_address: propertyAddress,
+      state_name: stateName,
+      form_snapshot: formSnapshot,
+      fee_mode: "Auto",
+      status: "finalized",
+      ...extraFields,
     });
-
-    if (!gate.allowed) {
-      setPaymentLoading(false);
-      if (gate.block) setWalletBlock(gate.block);
-      else setPaymentError(gate.message || "Unable to verify wallet balance.");
-      return;
+    if (!saved.success) {
+      console.error("[SERVICE RECORD SAVE ERROR]", saved.error);
+      if (viaWallet) throw new Error("The record could not be saved, so nothing was charged. Please try again.");
+    } else {
+      console.log("[SERVICE RECORD] ✅ Saved with ref:", finalRefNo);
+      try {
+        await ensureFeeColumns(finalRefNo, (extraFields as any)?.user_payment, (extraFields as any)?.fee_mode);
+      } catch (feeErr) {
+        console.error("[FEE COLUMNS ERROR]", feeErr);
+      }
     }
 
+    // localStorage me ref save karo taaki next visit par reuse ho
+    try {
+      if (typeof window !== "undefined" && finalRefNo) {
+        localStorage.setItem(SUBDIVISION_REF_KEY, finalRefNo);
+      }
+    } catch {}
+
+    paidThisSessionRef.current = finalRefNo;
+    setIsPaid(true);
+    setPaymentLoading(false);
+    onPaymentSuccess?.(
+      response.razorpay_payment_id,
+      response.razorpay_order_id || "DIRECT_PAY",
+      finalRefNo
+    );
+  };
+
+  // ============================================================
+  // PAY FROM WALLET (called by the modal after the server re-checked the balance)
+  // ============================================================
+  const payFromWallet = async (verifiedCharge: number) => {
+    setPaymentLoading(true);
+    setPaymentError("");
+    try {
+      await completeNewPayment(walletPaymentResponse(), verifiedCharge, true);
+    } catch (err: any) {
+      setPaymentLoading(false);
+      throw err; // the modal shows the message
+    }
+  };
+
+  // ============================================================
+  // PAY ONLINE (Razorpay) — amount = the charge verified by the server
+  // ============================================================
+  const startOnlinePayment = async (verifiedCharge: number) => {
+    if (!(window as any).Razorpay) {
+      setPaymentError("Payment gateway is loading. Please wait...");
+      return;
+    }
     setPaymentLoading(true);
     setPaymentError("");
 
@@ -661,7 +669,7 @@ export default function PaymentGateway({
 
       const options = {
         key: razorpayKey,
-        amount: Math.round(amount * 100),
+        amount: Math.round(verifiedCharge * 100),
         currency: "INR",
         name: "LNT WITH AI 2.0",
         description: `${caseType.replace(/_/g, " ")} — ${stateName}`,
@@ -669,49 +677,7 @@ export default function PaymentGateway({
         handler: async function (response: any) {
           try {
             console.log("[PAYMENT] Razorpay success:", response);
-            const finalRefNo = refNoGenerator ? await refNoGenerator() : (refNo || effectiveRefNo);
-
-            try {
-              await createOrUpdateServiceRecord({
-                ref_no: finalRefNo,
-                user_id: currentUser?.id || null,
-                case_type: caseType,
-                payment_status: "paid",
-                platform_payment_status: "paid",
-                user_payment: userServiceFee,
-                gateway_fee: gatewayFee,
-                user_service_fee: userServiceFee,
-                razorpay_order_id: response.razorpay_order_id || "DIRECT_PAY",
-                razorpay_payment_id: response.razorpay_payment_id,
-                customer_name: customerName,
-                property_address: propertyAddress,
-                state_name: stateName,
-                form_snapshot: formSnapshot,
-                fee_mode: "Auto",
-                status: "finalized",
-                ...extraFields,
-              });
-              console.log("[SERVICE RECORD] ✅ Saved with ref:", finalRefNo);
-              await ensureFeeColumns(finalRefNo, (extraFields as any)?.user_payment, (extraFields as any)?.fee_mode);
-            } catch (recErr: any) {
-              console.error("[SERVICE RECORD SAVE ERROR]", recErr);
-            }
-
-            // localStorage me ref save karo taaki next visit par reuse ho
-            try {
-              if (typeof window !== "undefined" && finalRefNo) {
-                localStorage.setItem(SUBDIVISION_REF_KEY, finalRefNo);
-              }
-            } catch {}
-
-            paidThisSessionRef.current = finalRefNo;
-            setIsPaid(true);
-            setPaymentLoading(false);
-            onPaymentSuccess?.(
-              response.razorpay_payment_id,
-              response.razorpay_order_id || "DIRECT_PAY",
-              finalRefNo
-            );
+            await completeNewPayment(response, verifiedCharge, false);
           } catch (err: any) {
             console.error("[PAYMENT HANDLER ERROR]", err);
             setPaymentError(err.message || "Payment processing failed");
@@ -755,36 +721,7 @@ export default function PaymentGateway({
       setPaymentLoading(false);
       onPaymentError?.(err.message || "Payment failed");
     }
-  }, [
-    isPaid,
-    reuseStatus,
-    isAdminUser,
-    scriptLoaded,
-    refNo,
-    effectiveRefNo,
-    refNoGenerator,
-    caseType,
-    amount,
-    gatewayFee,
-    userServiceFee,
-    customerName,
-    propertyAddress,
-    customerEmail,
-    customerPhone,
-    formSnapshot,
-    extraFields,
-    currentUser,
-    stateName,
-    pricingItem,
-    userCategory,
-    amountOverride,
-    clientName,
-    representative,
-    onPaymentSuccess,
-    onPaymentError,
-    display.mrp,
-    display.discountPercent,
-  ]);
+  };
 
   // ============================================================
   // ✅ SYNC LATEST DATA TO THE SAVED (PAID) RECORD
@@ -876,7 +813,6 @@ export default function PaymentGateway({
         disabled={
           reuseChecking ||
           paymentLoading ||
-          (!scriptLoaded && !isAdminUser && !isPaid) ||
           pricingLoading
         }
         className={
@@ -885,7 +821,6 @@ export default function PaymentGateway({
           `px-4 py-1.5 text-xs font-bold transition rounded cursor-pointer ${
             reuseChecking ||
             paymentLoading ||
-            (!scriptLoaded && !isAdminUser && !isPaid) ||
             pricingLoading
               ? "bg-gray-400 cursor-not-allowed"
               : isPaid
@@ -916,70 +851,16 @@ export default function PaymentGateway({
 
     renderStatusMessage: () => (
       <>
-        {walletBlock && (() => {
-          const shortfall = Math.max(0, walletBlock.charge - walletBlock.balance);
-          const rechargeAmount = Math.max(MIN_RECHARGE, Math.ceil(shortfall));
-          return (
-            <div className="fixed inset-0 z-[100000] flex items-center justify-center bg-black/60 p-4 print:hidden">
-              <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-                <div className="mb-4 flex items-center gap-3">
-                  <div className="rounded-full bg-amber-100 p-2.5 text-xl">⚠️</div>
-                  <div>
-                    <h2 className="text-lg font-bold text-slate-900">Insufficient Wallet Balance</h2>
-                    <p className="text-xs text-slate-500">
-                      A new reference number cannot be generated until your wallet covers the service charge.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mb-4 space-y-2 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-600">🎯 Service Charge</span>
-                    <span className="font-semibold text-gray-800">₹{walletBlock.charge}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-blue-200 pt-2">
-                    <span className="text-gray-600">💼 Your Balance</span>
-                    <span className="font-semibold text-gray-800">₹{walletBlock.balance.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between border-t border-blue-200 pt-2">
-                    <span className="font-semibold text-gray-700">⚠️ Shortfall</span>
-                    <span className="font-bold text-red-600">₹{shortfall.toFixed(2)}</span>
-                  </div>
-                  {walletBlock.state && (
-                    <div className="flex justify-between pt-1">
-                      <span className="text-xs text-gray-500">State</span>
-                      <span className="text-xs font-semibold text-gray-700">{walletBlock.state}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-800">
-                  Recharge at least <span className="font-bold">₹{rechargeAmount}</span> to continue.
-                  Your changes are saved, so you can return to this preview after recharging.
-                </div>
-
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setWalletBlock(null)}
-                    className="flex-1 cursor-pointer rounded-lg border border-slate-300 py-2.5 font-semibold text-slate-700 transition hover:bg-slate-50"
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      router.push(`/wallet-ledger?recharge=1&from=${encodeURIComponent("Subdivision Plan")}`)
-                    }
-                    className="flex-1 cursor-pointer rounded-lg bg-blue-600 py-2.5 font-semibold text-white transition hover:bg-blue-700"
-                  >
-                    Recharge Now →
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+        <PaymentMethodModal
+          open={showPayModal}
+          onClose={() => setShowPayModal(false)}
+          serviceName="Subdivision Plan"
+          pricingItem={pricingItem}
+          state={stateName}
+          claimedCharge={amount}
+          onPayOnline={startOnlinePayment}
+          onPayWallet={payFromWallet}
+        />
         {paymentError && (
           <div className="bg-red-100 border border-red-400 text-red-800 px-3 py-2 mb-2 rounded text-xs font-bold print:hidden">
             ⚠️ {paymentError}

@@ -605,7 +605,7 @@ export default function EstimatePage() {
             }} 
             className={`col-span-1 md:col-span-9 border border-black p-2.5 uppercase text-left text-sm sm:text-lg resize-y overflow-hidden placeholder:text-gray-400 placeholder:normal-case ${!isClientFilled ? 'bg-gray-100 cursor-not-allowed opacity-60' : ''}`} 
             rows={1} 
-            placeholder="FILL HERE (e.g. Mr. Raju Dubela, s/o Premchand)"
+            placeholder="e.g. Mr. Raju Dubela, s/o Premchand"
           />
         </div>
         <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-2 md:gap-4">
@@ -620,7 +620,7 @@ export default function EstimatePage() {
             }} 
             className={`col-span-1 md:col-span-9 border border-black p-2.5 uppercase text-left text-sm sm:text-lg resize-y overflow-hidden placeholder:text-gray-400 placeholder:normal-case ${!isCustomerFilled ? 'bg-gray-100 cursor-not-allowed opacity-60' : ''}`} 
             rows={2} 
-            placeholder="FILL HERE (e.g. 110 PATEL MARG, Vill. Rajgarh, Tehsil Sardarpur, Distt. Dhar, State MP)"
+            placeholder="e.g. PLOT NO. 110,VATIKA COLONY, ON LAND SURVEY NO. 23, Vill. Rajgarh, Tehsil Sardarpur, Distt. Dhar, State MP"
           />
         </div>
       </div>

@@ -7,6 +7,8 @@ import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 import { getItemRate } from "@/lib/pricing";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 import {
   NAME_ADDRESS_CHANGE_LIMIT,
   isRealRef,
@@ -69,68 +71,7 @@ type PaymentData = {
   p_user_payment: number;
 };
 
-// ---------------------------------------------------------------------------
-// WALLET GATE - same rule as the estimate preview. Runs only when a NEW payment is about to start
-// (Pay to unlock). Reprints / same-ref updates of an already paid certificate never reach it.
-// ---------------------------------------------------------------------------
-const MIN_RECHARGE = 100; // Platform minimum recharge amount (INR)
-const WALLET_RECHARGE_ROUTE = "/wallet-ledger";
-
-type WalletBlock = { charge: number; balance: number; state: string };
-
-// Flat shape on purpose: discriminated-union narrowing does not work when "strict" is disabled in tsconfig.
-type WalletGateResult = { allowed: boolean; block?: WalletBlock; message?: string };
-
-/**
- * Verifies that the logged-in user's wallet balance covers the certificate charge from the pricing table.
- * Admin, CEO, premium and advanced accounts are exempt. Fails closed: if the balance cannot be verified,
- * the user is not allowed to continue to the payment.
- */
-async function verifyWalletForNewPayment(args: {
-  userId?: string | null;
-  fallbackState: string;
-  charge: number;
-}): Promise<WalletGateResult> {
-  const { userId, fallbackState, charge } = args;
-
-  if (!userId) {
-    return { allowed: false, message: "Session expired. Please log in again to continue." };
-  }
-
-  try {
-    // Always read the balance fresh from the database (the cached profile may be stale after a recharge)
-    const { data: profile, error } = await supabase
-      .from("profiles")
-      .select("role, plan_type, wallet_balance, state")
-      .eq("id", userId)
-      .maybeSingle();
-
-    if (error || !profile) {
-      console.error("[CERTIFICATE WALLET GATE] Profile fetch failed:", error);
-      return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
-    }
-
-    const role = String(profile.role || "").toLowerCase();
-    const plan = String(profile.plan_type || "").toLowerCase();
-    const { data: authData } = await supabase.auth.getUser();
-    const isOwnerAccount = authData?.user?.email === "legalntech@gmail.com";
-    if (role === "admin" || role === "ceo" || plan.includes("premium") || plan.includes("advanced") || isOwnerAccount) {
-      return { allowed: true };
-    }
-
-    const balance = Number(profile.wallet_balance ?? 0);
-    const state = String(profile.state || fallbackState || "").toUpperCase().trim();
-
-    console.log("[CERTIFICATE WALLET GATE]", { userId, state, balance, charge });
-
-    if (!charge || charge <= 0 || balance >= charge) return { allowed: true };
-
-    return { allowed: false, block: { charge, balance, state } };
-  } catch (err) {
-    console.error("[CERTIFICATE WALLET GATE] Unexpected error:", err);
-    return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
-  }
-}
+// The wallet / online choice and the balance check live in <PaymentMethodModal> + /api/wallet/quote (server side).
 
 // A saved certificate ref: a real ref (estimateRules) that is not a DRAFT placeholder or an old temporary "CERT-<timestamp>" id
 const isCertRef = (ref?: string | null): boolean => {
@@ -199,8 +140,7 @@ export default function CertificatePreviewPage() {
     isFromDB: false,
   });
   const [pricingLoading, setPricingLoading] = useState(true);
-  const [walletBlock, setWalletBlock] = useState<WalletBlock | null>(null);
-  const [walletChecking, setWalletChecking] = useState(false);
+  const [showPayModal, setShowPayModal] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   // certificates.id of the saved record (reopen / reprint -> UPDATE the same record)
   const [certificateId, setCertificateId] = useState<string | null>(null);
@@ -736,28 +676,37 @@ export default function CertificatePreviewPage() {
     }
   };
 
-  const handleRazorpayPayment = async () => {
-    if (isBusy || walletChecking) return;
+  // "Pay to unlock" opens the Wallet / Online chooser (PaymentMethodModal). Both methods end in handleSaveAndFinalize,
+  // which is what debits the wallet ledger.
+  const handleRazorpayPayment = () => {
+    if (isBusy) return;
+    setShowPayModal(true);
+  };
 
-    // WALLET GATE (same as the estimate preview): the balance must cover the pricing-table charge BEFORE the
-    // payment starts. Insufficient balance -> recharge prompt; the certificate stays in localStorage.
-    setWalletChecking(true);
-    setWalletBlock(null);
+  // Wallet payment: nothing is marked paid until the record is really saved (the save is the wallet debit)
+  const payFromWallet = async (verifiedCharge: number) => {
+    const response = walletPaymentResponse();
+    paymentIdRef.current = response.razorpay_payment_id;
+    setIsBusy(true);
     try {
-      const gate = await verifyWalletForNewPayment({
-        userId: user?.id,
-        fallbackState: user?.state || estimate?.state_name || "MADHYA PRADESH",
-        charge: fee,
+      const saved = await handleSaveAndFinalize({
+        p_payment_status: "paid",
+        p_order_id: response.razorpay_order_id,
+        p_payment_id: response.razorpay_payment_id,
+        p_user_payment: verifiedCharge,
       });
-      if (!gate.allowed) {
-        if (gate.block) setWalletBlock(gate.block);
-        else alert(gate.message || "Unable to verify wallet balance. Please try again.");
-        return;
+      if (!saved) {
+        paymentIdRef.current = null;
+        throw new Error("The certificate could not be saved, so nothing was charged. Please try again.");
       }
+      alert("Payment Successful! Certificate Generated & Saved to MIS.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
-      setWalletChecking(false);
+      setIsBusy(false);
     }
+  };
 
+  const startOnlinePayment = async (fee: number) => {
     try {
       setIsBusy(true);
       if (typeof window === "undefined" || !(window as any).Razorpay) {
@@ -1392,76 +1341,18 @@ export default function CertificatePreviewPage() {
 
       </div>
 
-      {/* Insufficient wallet balance -> recharge prompt (same as the estimate preview) */}
-      {walletBlock && (() => {
-        const shortfall = Math.max(0, walletBlock.charge - walletBlock.balance);
-        const rechargeAmount = Math.max(MIN_RECHARGE, Math.ceil(shortfall));
-        return (
-          <div className="print:hidden fixed inset-0 z-[100000] flex items-center justify-center bg-black/60 p-4">
-            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-              <div className="mb-4 flex items-center gap-3">
-                <div className="rounded-full bg-amber-100 p-2.5 text-xl">⚠️</div>
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">Insufficient Wallet Balance</h2>
-                  <p className="text-xs text-slate-500">
-                    Your wallet must cover the service charge before the payment can start.
-                  </p>
-                </div>
-              </div>
-
-              <div className="mb-4 space-y-2 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-gray-600">🎯 Service Charge</span>
-                  <span className="font-semibold text-gray-800">₹{walletBlock.charge}</span>
-                </div>
-                <div className="flex justify-between border-t border-blue-200 pt-2">
-                  <span className="text-gray-600">💼 Your Balance</span>
-                  <span className="font-semibold text-gray-800">₹{walletBlock.balance.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between border-t border-blue-200 pt-2">
-                  <span className="font-semibold text-gray-700">⚠️ Shortfall</span>
-                  <span className="font-bold text-red-600">₹{shortfall.toFixed(2)}</span>
-                </div>
-                {walletBlock.state && (
-                  <div className="flex justify-between pt-1">
-                    <span className="text-xs text-gray-500">State</span>
-                    <span className="text-xs font-semibold text-gray-700">{walletBlock.state}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-800">
-                Recharge at least <span className="font-bold">₹{rechargeAmount}</span> to continue.
-                Your certificate is kept, so you can return to this preview after recharging and pay again.
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setWalletBlock(null)}
-                  className="flex-1 cursor-pointer rounded-lg border border-slate-300 py-2.5 font-semibold text-slate-700 transition hover:bg-slate-50"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => router.push(`${WALLET_RECHARGE_ROUTE}?recharge=1&from=${encodeURIComponent("Certificate")}`)}
-                  className="flex-1 cursor-pointer rounded-lg bg-blue-600 py-2.5 font-semibold text-white transition hover:bg-blue-700"
-                >
-                  Recharge Now →
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => { setWalletBlock(null); handleRazorpayPayment(); }}
-                className="mt-2 w-full cursor-pointer rounded-lg border border-emerald-400 bg-emerald-50 py-2 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100"
-              >
-                I have recharged - check balance again
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      <PaymentMethodModal
+        open={showPayModal}
+        onClose={() => setShowPayModal(false)}
+        serviceName="Certificate"
+        pricingItem={CERTIFICATE_PRICING_ITEM}
+        state={user?.state || estimate?.state_name || "MADHYA PRADESH"}
+        claimedCharge={fee}
+        onPayOnline={startOnlinePayment}
+        onPayWallet={payFromWallet}
+        // Keep the certificate data while the user recharges
+        onBeforeRecharge={() => { goingToFormRef.current = true; }}
+      />
 
       {validationReason && (
         <div
@@ -1556,13 +1447,11 @@ export default function CertificatePreviewPage() {
         ) : (
           <button
             onClick={handleRazorpayPayment}
-            disabled={pricingLoading || isBusy || walletChecking}
+            disabled={pricingLoading || isBusy}
             className="bg-green-600 text-white px-8 py-3 rounded shadow-md hover:bg-green-700 transition font-bold animate-pulse disabled:opacity-60 disabled:animate-none"
           >
             {pricingLoading
               ? "LOADING PRICE..."
-              : walletChecking
-              ? "CHECKING WALLET..."
               : `PAY TO REMOVE DRAFT & UNLOCK (₹${fee})`}
           </button>
         )}

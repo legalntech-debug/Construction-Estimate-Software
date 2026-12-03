@@ -7,6 +7,8 @@ import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 import { getItemRate } from "@/lib/pricing";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 import {
   NAME_ADDRESS_CHANGE_LIMIT,
   isRealRef,
@@ -81,17 +83,7 @@ const snapshotFromRecord = (rec: any, feeMode?: string) =>
     fee_amount: getSavedFee(rec),
   });
 
-// ---------------------------------------------------------------------------
-// WALLET GATE - runs only when a NEW payment is about to start (Pay to Print).
-// Reprints / same-ref updates of an already paid estimate never reach it.
-// ---------------------------------------------------------------------------
-const MIN_RECHARGE = 100; // Platform minimum recharge amount (INR)
-const WALLET_RECHARGE_ROUTE = "/wallet-ledger";
-
-type WalletBlock = { charge: number; balance: number; state: string };
-
-// Flat shape on purpose: discriminated-union narrowing does not work when "strict" is disabled in tsconfig.
-type WalletGateResult = { allowed: boolean; block?: WalletBlock; message?: string };
+// The wallet / online choice and the balance check live in <PaymentMethodModal> + /api/wallet/quote (server side).
 
 /**
  * Confirms against the database that a ref no really belongs to a PAID estimate.
@@ -111,59 +103,6 @@ async function verifyPaidOnServer(refNo?: string | null): Promise<boolean> {
   } catch (err) {
     console.error("[PRINT GUARD] Payment verification failed:", err);
     return false;
-  }
-}
-
-/**
- * Verifies that the logged-in user's wallet balance covers the service charge from the pricing table.
- * Admin, CEO, premium and advanced accounts are exempt. Fails closed: if the balance cannot be verified,
- * the user is not allowed to continue to the payment.
- */
-async function verifyWalletForNewPayment(args: {
-  userId?: string | null;
-  fallbackState: string;
-  charge: number;
-}): Promise<WalletGateResult> {
-  const { userId, fallbackState, charge } = args;
-
-  if (!userId) {
-    return { allowed: false, message: "Session expired. Please log in again to continue." };
-  }
-
-  try {
-    // Always read the balance fresh from the database (the cached profile may be stale after a recharge)
-    const { data: profile, error } = await supabase
-      .from("profiles")
-      .select("role, plan_type, wallet_balance, state")
-      .eq("id", userId)
-      .maybeSingle();
-
-    if (error || !profile) {
-      console.error("[WALLET GATE] Profile fetch failed:", error);
-      return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
-    }
-
-    // Exemption rules are the same as the ones the input page applied before its own wallet lock was removed:
-    // admin / CEO roles, premium / advanced plans and the platform owner account.
-    const role = String(profile.role || "").toLowerCase();
-    const plan = String(profile.plan_type || "").toLowerCase();
-    const { data: authData } = await supabase.auth.getUser();
-    const isOwnerAccount = authData?.user?.email === "legalntech@gmail.com";
-    if (role === "admin" || role === "ceo" || plan.includes("premium") || plan.includes("advanced") || isOwnerAccount) {
-      return { allowed: true };
-    }
-
-    const balance = Number(profile.wallet_balance ?? 0);
-    const state = String(profile.state || fallbackState || "").toUpperCase().trim();
-
-    console.log("[WALLET GATE]", { userId, state, balance, charge });
-
-    if (!charge || charge <= 0 || balance >= charge) return { allowed: true };
-
-    return { allowed: false, block: { charge, balance, state } };
-  } catch (err) {
-    console.error("[WALLET GATE] Unexpected error:", err);
-    return { allowed: false, message: "Unable to verify wallet balance. Please try again." };
   }
 }
 
@@ -234,9 +173,7 @@ export default function EstimatePreviewPage() {
   const [validationReason, setValidationReason] = useState("");
   const [isCheckingHistory, setIsCheckingHistory] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  // Wallet gate (Pay to Print): modal data when the balance is below the service charge
-  const [walletBlock, setWalletBlock] = useState<WalletBlock | null>(null);
-  const [walletChecking, setWalletChecking] = useState(false);
+  // Pay to Print: Wallet / Online chooser (PaymentMethodModal)
 
   // 3. Custom Letterhead System
   const [useCustomLetterhead, setUseCustomLetterhead] = useState(false);
@@ -835,29 +772,16 @@ const handleRazorpayPayment = () => handlePayment();
   };
 
 
-// Razorpay Payment Handler
-  const handlePayment = async () => {
-    if (walletChecking) return; // ignore double clicks while the balance is being verified
-    try {
-      // WALLET GATE: verify the wallet balance against the pricing-table charge BEFORE the payment starts.
-      // Insufficient balance -> recharge prompt (the same charge is used for the Razorpay order below).
-      setWalletChecking(true);
-      setWalletBlock(null);
-      try {
-        const gate = await verifyWalletForNewPayment({
-          userId: currentUser?.id,
-          fallbackState: estimateStateName,
-          charge: gatewayFeeAmount || 21,
-        });
-        if (!gate.allowed) {
-          if (gate.block) setWalletBlock(gate.block);
-          else alert(gate.message || "Unable to verify wallet balance. Please try again.");
-          return;
-        }
-      } finally {
-        setWalletChecking(false);
-      }
+// ---------------------------------------------------------------------------
+// PAYMENT: "Pay to Print" opens the Wallet / Online chooser (PaymentMethodModal).
+//   - Pay by Wallet : server re-checks the balance, then the estimate is saved with a WALLET-* payment id
+//   - Pay Online    : the existing Razorpay checkout
+// Both end in the same save (handleSaveAndFinalize), which is what debits the wallet ledger.
+// ---------------------------------------------------------------------------
+  const handlePayment = () => { setShowPayModal(true); };
 
+  const startOnlinePayment = async (verifiedCharge: number) => {
+    try {
       if (!(window as any).Razorpay) {
         await new Promise((resolve) => {
           const script = document.createElement("script");
@@ -867,9 +791,9 @@ const handleRazorpayPayment = () => handlePayment();
         });
       }
 
-          // ✅ FIX: Use dynamic price from DB instead of hardcoded 21
-      const dynamicAmount = gatewayFeeAmount || 21;
-      
+      // The charge verified by the server (pricing table), never a number from the browser
+      const dynamicAmount = verifiedCharge;
+
       const res = await fetch("/api/analyze/payment/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -881,7 +805,7 @@ const handleRazorpayPayment = () => handlePayment();
 
       const options = {
         key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
-        amount: Math.round(dynamicAmount * 100), // ✅ paise
+        amount: Math.round(dynamicAmount * 100), // paise
         currency: "INR",
         name: "Construction Estimate",
         order_id: data.id, 
@@ -899,7 +823,7 @@ const handleRazorpayPayment = () => handlePayment();
               p_payment_status: 'paid',
               p_order_id: response.razorpay_order_id,
               p_payment_id: response.razorpay_payment_id,
-              p_user_payment: dynamicAmount  // ✅ dynamic
+              p_user_payment: dynamicAmount
             };
 
             setNeedsNewPayment(false);
@@ -933,6 +857,19 @@ const handleRazorpayPayment = () => handlePayment();
       
       alert("Payment initialization failed. Please try again.");
     }
+  };
+
+  // Wallet payment: nothing is marked paid until the record is really saved (the save is the wallet debit)
+  const payFromWallet = async (verifiedCharge: number) => {
+    const response = walletPaymentResponse();
+    const saved = await handleSaveAndFinalize({
+      p_payment_status: 'paid',
+      p_order_id: response.razorpay_order_id,
+      p_payment_id: response.razorpay_payment_id,
+      p_user_payment: verifiedCharge,
+    });
+    if (!saved) throw new Error("The estimate could not be saved, so nothing was charged. Please try again.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
   
 // On page load, read the logo from local storage
@@ -2326,13 +2263,11 @@ const actionsBlock = (
     ) : (
       <button
         onClick={handleRazorpayPayment}
-        disabled={pricingLoading || walletChecking}
+        disabled={pricingLoading}
         className="bg-gradient-to-r from-emerald-600 to-green-600 text-white px-8 py-3 rounded-lg shadow-lg hover:from-emerald-700 hover:to-green-700 transition font-extrabold uppercase tracking-wide flex items-center gap-2 text-base animate-bounce disabled:opacity-50 disabled:animate-none"
       >
         {pricingLoading
           ? "⏳ LOADING PRICE..."
-          : walletChecking
-          ? "⏳ CHECKING WALLET..."
           : `🚀 PAY TO PRINT (₹${gatewayFeeAmount})`}
       </button>
     )}
@@ -2357,72 +2292,18 @@ return (
     className="print-shell w-full overflow-x-auto bg-slate-100 p-2 md:p-6 flex justify-center"
     style={isMobilePreview ? { flexDirection: "column", alignItems: "center", overflowX: "hidden", padding: "8px 0" } : undefined}
   >
-    {walletBlock && (() => {
-      const shortfall = Math.max(0, walletBlock.charge - walletBlock.balance);
-      const rechargeAmount = Math.max(MIN_RECHARGE, Math.ceil(shortfall));
-      return (
-        <div className="no-print print:hidden fixed inset-0 z-[100000] flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="mb-4 flex items-center gap-3">
-              <div className="rounded-full bg-amber-100 p-2.5 text-xl">⚠️</div>
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Insufficient Wallet Balance</h2>
-                <p className="text-xs text-slate-500">
-                  Your wallet must cover the service charge before the payment can start.
-                </p>
-              </div>
-            </div>
-
-            <div className="mb-4 space-y-2 rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm">
-              <div className="flex justify-between">
-                <span className="text-gray-600">🎯 Service Charge</span>
-                <span className="font-semibold text-gray-800">₹{walletBlock.charge}</span>
-              </div>
-              <div className="flex justify-between border-t border-blue-200 pt-2">
-                <span className="text-gray-600">💼 Your Balance</span>
-                <span className="font-semibold text-gray-800">₹{walletBlock.balance.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between border-t border-blue-200 pt-2">
-                <span className="font-semibold text-gray-700">⚠️ Shortfall</span>
-                <span className="font-bold text-red-600">₹{shortfall.toFixed(2)}</span>
-              </div>
-              {walletBlock.state && (
-                <div className="flex justify-between pt-1">
-                  <span className="text-xs text-gray-500">State</span>
-                  <span className="text-xs font-semibold text-gray-700">{walletBlock.state}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs leading-relaxed text-emerald-800">
-              Recharge at least <span className="font-bold">₹{rechargeAmount}</span> to continue.
-              Your estimate is kept, so you can return to this preview after recharging and tap PAY TO PRINT again.
-            </div>
-
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setWalletBlock(null)}
-                className="flex-1 cursor-pointer rounded-lg border border-slate-300 py-2.5 font-semibold text-slate-700 transition hover:bg-slate-50"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  // Keep the estimate in localStorage: the unmount cleanup must not clear it while the user recharges
-                  goingToFormRef.current = true;
-                  router.push(`${WALLET_RECHARGE_ROUTE}?recharge=1&from=${encodeURIComponent("Estimate")}`);
-                }}
-                className="flex-1 cursor-pointer rounded-lg bg-blue-600 py-2.5 font-semibold text-white transition hover:bg-blue-700"
-              >
-                Recharge Now →
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    })()}
+    <PaymentMethodModal
+      open={showPayModal}
+      onClose={() => setShowPayModal(false)}
+      serviceName="Estimate"
+      pricingItem="estimate"
+      state={currentUser?.state || estimateStateName || estimate?.state_name || "MADHYA PRADESH"}
+      claimedCharge={gatewayFeeAmount}
+      onPayOnline={startOnlinePayment}
+      onPayWallet={payFromWallet}
+      // Keep the estimate in localStorage: the unmount cleanup must not clear it while the user recharges
+      onBeforeRecharge={() => { goingToFormRef.current = true; }}
+    />
     {isMobilePreview && <div className="no-print w-full px-3">{noticesBlock}</div>}
     <div
       className="preview-scale-box"

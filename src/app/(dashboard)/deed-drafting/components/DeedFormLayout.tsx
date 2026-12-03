@@ -11,6 +11,8 @@ import { DeedFormData } from "../types/deed";
 import { generateDeedHtmlContent } from "../utils/deedTemplates";
 import { supabase } from "@/lib/supabase";
 import { getItemRate } from "@/lib/pricing";
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 // ✅ NEW: State-wise DB pricing
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 
@@ -127,6 +129,8 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
   });
 
   const [isGenerating, setIsGenerating] = useState(false);
+  // Wallet / Online chooser (opened by "Generate" for non-admin users)
+  const [showPayModal, setShowPayModal] = useState(false);
   const [isPdfDownloading, setIsPdfDownloading] = useState(false);
   const [userProfileState, setUserProfileState] = useState<string>("MADHYA PRADESH");
   const [userFullName, setUserFullName] = useState<string>("Client"); 
@@ -141,6 +145,9 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
   // Synchronous guards (state async hota hai, isliye double-click / re-submit me ek hi draft 2 bar save ho jata tha)
   const isSubmittingRef = useRef(false);
   const savedRefNoRef = useRef<string>("");
+  // Fees / state of the draft that is waiting for payment, and a flag that a payment is running
+  const pendingDeedPayRef = useRef<{ userServiceFeeAmount: number; gatewayFeeAmount: number; targetState: string } | null>(null);
+  const payInFlightRef = useRef(false);
 
   const applyRefNo = (refNo: string) => {
     savedRefNoRef.current = refNo;
@@ -628,7 +635,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
   };
 
   // Same ref_no ki row ho to UPDATE, warna INSERT — is tarah ek ref no. ki 2 rows kabhi nahi banengi
-  const saveByRefNo = async (table: "service_records" | "mis_records", refNo: string, row: any) => {
+  const saveByRefNo = async (table: "service_records" | "mis_records", refNo: string, row: any): Promise<boolean> => {
     const { data: existing, error: selErr } = await supabase
       .from(table)
       .select("ref_no")
@@ -641,11 +648,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         razorpay_order_id, razorpay_payment_id, ...updatable } = row;
       const { error } = await supabase.from(table).update(updatable).eq("ref_no", refNo);
       if (error) console.error(`❌ ${table} update failed for ${refNo}:`, error);
-      return;
+      return !error;
     }
 
     const { error } = await supabase.from(table).insert([row]);
     if (error) console.error(`❌ ${table} insert failed for ${refNo}:`, error);
+    return !error;
   };
 
   const fetchDynamicFee = async (clientName: string, repName: string) => {
@@ -916,11 +924,134 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         return;
       }
 
-      /* ============ STEP 3: RAZORPAY PAYMENT FLOW (NON-ADMIN) ============ */
+      /* ============ STEP 3: PAYMENT (NON-ADMIN) — Wallet / Online chooser ============
+         The balance check and the charge are verified on the server (/api/wallet/quote) inside the modal.
+         isSubmittingRef stays locked until the payment finishes or the modal is closed. */
+      pendingDeedPayRef.current = { userServiceFeeAmount, gatewayFeeAmount, targetState };
+      setShowPayModal(true);
+      return;
+    } catch (err) {
+      console.error("Draft generation error:", err);
+      alert("Error processing payment or generating draft.");
+      finishGenerating();
+    }
+  };
+
+  /* ------------------------------------------------------------
+     Saves a paid draft (service_records = the wallet ledger debit, mis_records) and shows the document.
+     viaWallet: the document is shown ONLY if the ledger record was really saved (nothing is charged otherwise).
+     Online:    the money is already taken, so the document is always shown (original behaviour).
+     ------------------------------------------------------------ */
+  const finalizeDeedPayment = async (
+    response: any,
+    ctx: { userServiceFeeAmount: number; gatewayFeeAmount: number; targetState: string },
+    viaWallet: boolean
+  ): Promise<boolean> => {
+    const { data: { user: authUser } } = await supabase.auth.getUser();
+    if (!authUser && viaWallet) throw new Error("Session expired. Please log in again.");
+
+    const newUniqueRefNo = await generateUniqueRefNo();
+    const newFormDataWithRef = { ...formData, refNo: newUniqueRefNo };
+    let serviceOk = false;
+
+    if (authUser) {
+      const parsedPlotArea = getEffectivePlotArea(formData);
+      serviceOk = await saveByRefNo('service_records', newUniqueRefNo, {
+        ref_no: newUniqueRefNo,
+        user_id: authUser.id,
+        case_type: 'DEED_DRAFT',
+        payment_status: 'paid',
+        platform_payment_status: 'paid',
+        user_payment: ctx.userServiceFeeAmount,
+        gateway_fee: ctx.gatewayFeeAmount,
+        user_service_fee: ctx.userServiceFeeAmount,
+        fee_mode: formData.feeMode,
+        razorpay_order_id: response.razorpay_order_id || 'DIRECT_PAY',
+        razorpay_payment_id: response.razorpay_payment_id,
+        client_name: formData.clientName || "Valued Client",
+        representative: formData.representativeName,
+        state_name: ctx.targetState,
+        city_district: formData.cityName,
+        property_type: formData.propertyType,
+        deed_type: formData.deedType,
+        output_language: formData.outputLanguage,
+        plot_area: parsedPlotArea,
+        property_address: formData.propertyAddress,
+        fee_standard: ctx.userServiceFeeAmount,
+        boundary_east: formData.boundaryEast,
+        boundary_west: formData.boundaryWest,
+        boundary_north: formData.boundaryNorth,
+        boundary_south: formData.boundarySouth,
+        form_snapshot: newFormDataWithRef,
+      });
+
+      if (serviceOk || !viaWallet) {
+        await saveByRefNo('mis_records', newUniqueRefNo, {
+          ref_no: newUniqueRefNo,
+          user_id: authUser.id,
+          customer_name: formData.buyers?.[0]?.name || "Customer",
+          client_name: formData.clientName || "Valued Client",
+          representative: formData.representativeName || "Self",
+          case_type: 'DEED_DRAFT',
+          fee_standard: ctx.userServiceFeeAmount,
+          status: 'PENDING',
+          property_address: formData.propertyAddress,
+          plot_area: parsedPlotArea,
+          property_type: formData.propertyType || 'HOUSE',
+        });
+      }
+    }
+
+    if (viaWallet && !serviceOk) return false; // nothing was recorded -> nothing was charged -> no document
+
+    try { localStorage.removeItem("deedDraftFormBackup"); } catch {}
+    applyRefNo(newUniqueRefNo);
+    setGeneratedDocHtml(buildPrintableHtml(newUniqueRefNo, formData));
+
+    if (viaWallet) {
+      alert(`✅ Paid from wallet.\nRef No: ${newUniqueRefNo}`);
+    } else {
+      alert(`✅ Payment Successful!\nPayment ID: ${response.razorpay_payment_id}\nRef No: ${newUniqueRefNo}`);
+      if (!serviceOk) alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
+    }
+    return true;
+  };
+
+  /* ------------------------------------------------------------
+     PAY FROM WALLET (called by the modal after the server re-checked the balance)
+     ------------------------------------------------------------ */
+  const payDeedFromWallet = async (verifiedCharge: number) => {
+    const base = pendingDeedPayRef.current;
+    if (!base) throw new Error("Nothing to pay for. Please press Generate again.");
+    if (payInFlightRef.current) throw new Error("A payment is already in progress.");
+    payInFlightRef.current = true;
+    try {
+      const ctx = { ...base, gatewayFeeAmount: verifiedCharge };
+      const ok = await finalizeDeedPayment(walletPaymentResponse(), ctx, true);
+      if (!ok) throw new Error("The draft could not be saved, so nothing was charged. Please try again.");
+      pendingDeedPayRef.current = null;
+      finishGenerating();
+    } finally {
+      payInFlightRef.current = false;
+    }
+  };
+
+  /* ------------------------------------------------------------
+     PAY ONLINE (Razorpay) — the original checkout, amount = server-verified charge
+     ------------------------------------------------------------ */
+  const startOnlineDeedPayment = async (verifiedCharge: number) => {
+    const base = pendingDeedPayRef.current;
+    if (!base) { alert("Nothing to pay for. Please press Generate again."); finishGenerating(); return; }
+    if (payInFlightRef.current) return;
+    payInFlightRef.current = true;
+    const ctx = { ...base, gatewayFeeAmount: verifiedCharge };
+    const abort = () => { payInFlightRef.current = false; pendingDeedPayRef.current = null; finishGenerating(); };
+
+    try {
       const res = await loadRazorpayScript();
       if (!res) {
         alert("Razorpay SDK failed to load. Please check your internet connection.");
-        finishGenerating();
+        abort();
         return;
       }
 
@@ -936,91 +1067,25 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
 
       const options: any = {
         key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "rzp_test_YourKeyHelp",
-        amount: Math.round(gatewayFeeAmount * 100),
+        amount: Math.round(verifiedCharge * 100),
         currency: "INR",
         name: "Legal Drafting Portal",
-        description: `Drafting Fee for ${targetState} — ₹${gatewayFeeAmount}`,
+        description: `Drafting Fee for ${ctx.targetState} — ₹${verifiedCharge}`,
 
         handler: async function (response: any) {
           try {
-            localStorage.removeItem("deedDraftFormBackup");
-
-            const newUniqueRefNo = await generateUniqueRefNo();
-            const newFormDataWithRef = { ...formData, refNo: newUniqueRefNo };
-
-            applyRefNo(newUniqueRefNo);
-
-            const newPrintableHtml = buildPrintableHtml(newUniqueRefNo, formData);
-            setGeneratedDocHtml(newPrintableHtml);
-
-            alert(`✅ Payment Successful!\nPayment ID: ${response.razorpay_payment_id}\nRef No: ${newUniqueRefNo}`);
-
-            const { data: { user: currentUser } } = await supabase.auth.getUser();
-            
-            if (currentUser) {
-              const parsedPlotArea = getEffectivePlotArea(formData);
-
-              await saveByRefNo('service_records', newUniqueRefNo,
-                {
-                  ref_no: newUniqueRefNo,
-                  user_id: currentUser.id,
-                  case_type: 'DEED_DRAFT',
-                  payment_status: 'paid',
-                  platform_payment_status: 'paid',
-                  user_payment: userServiceFeeAmount,
-                  gateway_fee: gatewayFeeAmount,
-                  user_service_fee: userServiceFeeAmount,
-                  fee_mode: formData.feeMode,
-                  razorpay_order_id: response.razorpay_order_id || 'DIRECT_PAY',
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  client_name: formData.clientName || "Valued Client",
-                  representative: formData.representativeName,
-                  state_name: targetState,
-                  city_district: formData.cityName,
-                  property_type: formData.propertyType,
-                  deed_type: formData.deedType,
-                  output_language: formData.outputLanguage,
-                  plot_area: parsedPlotArea,
-                  property_address: formData.propertyAddress,
-                  fee_standard: userServiceFeeAmount,
-                  boundary_east: formData.boundaryEast,
-                  boundary_west: formData.boundaryWest,
-                  boundary_north: formData.boundaryNorth,
-                  boundary_south: formData.boundarySouth,
-                  form_snapshot: newFormDataWithRef,
-                }
-              );
-
-              await saveByRefNo('mis_records', newUniqueRefNo,
-                {
-                  ref_no: newUniqueRefNo,
-                  user_id: currentUser.id,
-                  customer_name: formData.buyers?.[0]?.name || "Customer",
-                  client_name: formData.clientName || "Valued Client",
-                  representative: formData.representativeName || "Self",
-                  case_type: 'DEED_DRAFT',
-                  fee_standard: userServiceFeeAmount,
-                  status: 'PENDING',
-                  property_address: formData.propertyAddress,
-                  plot_area: parsedPlotArea,
-                  property_type: formData.propertyType || 'HOUSE',
-                }
-              );
-
-              console.log(`✅ Payment success! Ref: ${newUniqueRefNo}`);
-            }
+            await finalizeDeedPayment(response, ctx, false);
           } catch (dbErr) {
             console.error("Database error during draft save:", dbErr);
             alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
           }
-          
-          finishGenerating();
+          abort();
         },
 
         modal: {
           ondismiss: function () {
             console.log("❌ Payment cancelled by user");
-            finishGenerating();
+            abort();
             alert("❌ Payment cancel kar diya gaya.\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.");
           }
         },
@@ -1037,22 +1102,40 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
 
       const paymentObject = new (window as any).Razorpay(options);
       paymentObject.open();
-      
+
       paymentObject.on('payment.failed', function (response: any) {
         console.error("❌ Payment failed:", response.error);
-        finishGenerating();
+        abort();
         alert(`❌ Payment failed: ${response.error.description || 'Unknown error'}\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.`);
       });
-
     } catch (err) {
       console.error("Draft generation error:", err);
       alert("Error processing payment or generating draft.");
+      abort();
+    }
+  };
+
+  // Modal closed: if no payment is running the draft stays unpaid and the form is unlocked again
+  const closeDeedPayModal = () => {
+    setShowPayModal(false);
+    if (!payInFlightRef.current) {
+      pendingDeedPayRef.current = null;
       finishGenerating();
     }
   };
 
   return (
     <div className="w-full max-w-6xl mx-auto p-3 sm:p-4 md:p-6 bg-white rounded-2xl shadow-xl border border-gray-100 my-4 sm:my-6 relative">
+      <PaymentMethodModal
+        open={showPayModal}
+        onClose={closeDeedPayModal}
+        serviceName="Deed Drafting"
+        pricingItem="drafting"
+        state={userProfileState || formData.stateName}
+        claimedCharge={pricingDisplay.price}
+        onPayOnline={startOnlineDeedPayment}
+        onPayWallet={payDeedFromWallet}
+      />
       
       <div className="mb-4 sm:mb-6 border-b pb-4">
         <h1 className="text-lg sm:text-xl md:text-2xl font-black text-blue-900 uppercase tracking-tight">

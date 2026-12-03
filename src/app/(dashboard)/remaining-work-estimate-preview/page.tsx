@@ -7,6 +7,8 @@ import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";   // ✅ NEW
 import { getItemRate } from "@/lib/pricing";                              // ✅ NEW
+import PaymentMethodModal from "@/components/PaymentMethodModal";
+import { walletPaymentResponse } from "@/lib/walletPay";
 
 // The QR code and share link always point to the production verification page
 const VERIFY_BASE_URL = "https://construction-estimate-software.vercel.app";
@@ -654,7 +656,11 @@ export default function RemainingWorkEstimatePreviewPage() {
     }
   };
 
-  const handlePayment = async () => {
+  // "Pay to Print" opens the Wallet / Online chooser (PaymentMethodModal). Both methods end in handleSaveAndFinalize,
+  // which is what debits the wallet ledger.
+  const handlePayment = () => { setShowPayModal(true); };
+
+  const startOnlinePayment = async (verifiedCharge: number) => {
     try {
       if (!(window as any).Razorpay) {
         await new Promise((resolve) => {
@@ -666,7 +672,8 @@ export default function RemainingWorkEstimatePreviewPage() {
       }
 
       // Use the dynamic price from the pricing configuration
-      const dynamicAmount = gatewayFeeAmount || 21;
+      // The charge verified by the server (pricing table), never a number from the browser
+      const dynamicAmount = verifiedCharge;
 
       const res = await fetch("/api/analyze/payment/create-order", {
         method: "POST",
@@ -728,6 +735,20 @@ export default function RemainingWorkEstimatePreviewPage() {
     }
   };
   
+
+  // Wallet payment: nothing is marked paid until the record is really saved (the save is the wallet debit)
+  const payFromWallet = async (verifiedCharge: number) => {
+    const response = walletPaymentResponse();
+    const saved = await handleSaveAndFinalize({
+      p_payment_status: 'paid',
+      p_order_id: response.razorpay_order_id,
+      p_payment_id: response.razorpay_payment_id,
+      p_user_payment: verifiedCharge,
+    });
+    if (!saved) throw new Error("The estimate could not be saved, so nothing was charged. Please try again.");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   useEffect(() => {
     const savedLogo = localStorage.getItem("customLogo");
     if (savedLogo) {
@@ -1874,6 +1895,18 @@ export default function RemainingWorkEstimatePreviewPage() {
 
  return (
     <div ref={printRef} className={`print-area print-page p-10 bg-white min-h-screen relative ${(!isPaid && !isAlreadyPaid && userCategory !== 'ADMIN') ? "is-draft" : ""}`}>
+    <PaymentMethodModal
+      open={showPayModal}
+      onClose={() => setShowPayModal(false)}
+      serviceName="Remaining Work Estimate"
+      pricingItem="estimate"
+      state={currentUser?.state || estimateStateName || estimate?.state_name || "MADHYA PRADESH"}
+      claimedCharge={gatewayFeeAmount}
+      onPayOnline={startOnlinePayment}
+      onPayWallet={payFromWallet}
+      // Keep the entered data: the unmount cleanup must not clear it while the user recharges
+      onBeforeRecharge={() => { goingToFormRef.current = true; }}
+    />
       
 <style jsx global>{`
   @media print {

@@ -35,7 +35,7 @@ async function showSystemNotification(title: string, body: string, tag: string) 
       return;
     }
   } catch (e) {
-    console.warn('[alerts] service worker notification failed, using Notification()', e);
+    
   }
   try { new Notification(title, opts); } catch {}
 }
@@ -138,6 +138,51 @@ export function useRechargeAlerts(enabled: boolean, onChange: () => void) {
     };
   }, [enabled, announce]);
 
+  // ---- Case refund requests (same sound + system notification, plus a live pending count for the dashboard badge) ----
+  const [caseRefundCount, setCaseRefundCount] = useState(0);
+  const seenRefunds = useRef<Set<string>>(new Set());
+  const refundPrimed = useRef(false);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    const check = async () => {
+      const { data } = await supabase
+        .from('case_refund_requests').select('id, user_name, ref_no, amount')
+        .eq('status', 'PENDING').order('created_at', { ascending: false }).limit(50);
+      if (!alive || !data) return;
+      setCaseRefundCount(data.length);
+      const fresh = data.filter((r: any) => !seenRefunds.current.has(String(r.id)));
+      data.forEach((r: any) => seenRefunds.current.add(String(r.id)));
+      if (!refundPrimed.current) { refundPrimed.current = true; return; }
+      if (fresh.length) {
+        beep();
+        const f: any = fresh[0];
+        if (getPermission() === 'granted') {
+          showSystemNotification(
+            fresh.length === 1 ? '↩️ New Case Refund Request' : `↩️ ${fresh.length} New Case Refund Requests`,
+            fresh.length === 1 ? `${f.user_name || 'User'} — ${f.ref_no} — ₹${Number(f.amount || 0).toLocaleString('en-IN')}` : 'Open Admin Dashboard > Case refunds',
+            `caserefund-${f.id}`
+          );
+        }
+        try { navigator.vibrate?.([250, 100, 250]); } catch {}
+      }
+    };
+    check();
+    const poll = setInterval(check, 30000);
+    const onVisible = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const channel = supabase
+      .channel('admin-case-refund-alerts')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'case_refund_requests' }, () => check())
+      .subscribe();
+    return () => {
+      alive = false;
+      clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      supabase.removeChannel(channel);
+    };
+  }, [enabled]);
+
   // register the service worker as early as possible
   useEffect(() => {
     if (enabled && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -155,5 +200,5 @@ export function useRechargeAlerts(enabled: boolean, onChange: () => void) {
     }
   }, []);
 
-  return { permission, enable };
+  return { permission, enable, caseRefundCount };
 }

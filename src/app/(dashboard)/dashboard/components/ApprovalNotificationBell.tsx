@@ -88,7 +88,7 @@ export default function ApprovalNotificationBell() {
       .order('partner_joined_date', { ascending: false });
 
     if (error) {
-      console.error('Partner fetch error:', error);
+      
       return;
     }
 

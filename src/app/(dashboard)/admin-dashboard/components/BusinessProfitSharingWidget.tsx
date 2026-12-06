@@ -3,7 +3,7 @@
 import { useState, useEffect, Fragment } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
-  EXCLUDED_ADMIN_USER_ID, FIXED_MONTHLY_OVERHEAD, EFFECTIVE_START_MONTH,
+  EXCLUDED_ADMIN_USER_ID, isInternalUser, loadFinanceContext, FIXED_MONTHLY_OVERHEAD, EFFECTIVE_START_MONTH,
   buildRevenueTxns, computeMonthProfit, fetchRevenueSources, inr,
   isRevenueRow, istMonthKey, istYearRange, resolveAmount, toNum, type MonthProfit,
 } from '../lib/finance';
@@ -188,6 +188,7 @@ export default function BusinessProfitSharingWidget() {
          (lib/finance.ts). Months and the year are cut at IST midnight and every
          page is fetched (no 1000-row cap).
          ------------------------------------------------------------------ */
+      await loadFinanceContext(supabase);   // refunded cases + team accounts, before any revenue is calculated
       const src = await fetchRevenueSources(supabase, istYearRange(selectedYear));
       const srcErr = src.estimates.error || src.services.error;
       if (srcErr) {
@@ -211,7 +212,7 @@ export default function BusinessProfitSharingWidget() {
         if (!key) continue;
         const m = byMonth.get(key) ?? { gross: 0, admin: 0 };
         m.gross += amt;
-        const isAdminUsage = tx.user_id === EXCLUDED_USER_ID;
+        const isAdminUsage = isInternalUser(tx.user_id, EXCLUDED_USER_ID);
         if (isAdminUsage) m.admin += amt;
         byMonth.set(key, m);
         if (key === selectedKey && !isAdminUsage) {
@@ -222,7 +223,7 @@ export default function BusinessProfitSharingWidget() {
 
       // Partner payouts (one query, bucketed by settlement month 'MM-YYYY')
       const { data: allPayouts, error: payErr } = await supabase.from('shareholder_paytable').select('*');
-      if (payErr) console.error('Payout fetch error:', payErr.message);
+      if (payErr) {}
       const payoutByMonth = new Map<string, number>();
       (allPayouts || []).forEach((pay: any) => {
         const k = String(pay.settlement_month || '');
@@ -273,7 +274,7 @@ export default function BusinessProfitSharingWidget() {
         setPayoutRequests(enrichedRequests);
       }
     } catch (err: any) {
-      console.error('Profit Sharing Data Fetch Error:', err?.message || err);
+      
       setFetchError(err?.message || 'Could not load profit data.');
       setMonthProfit(null);
       setTotalGrossBilling(0); setAdminUsageDeduction(0); setNetRevenue(0); setTotalMonthPayouts(0);
@@ -416,10 +417,10 @@ export default function BusinessProfitSharingWidget() {
       );
 
       const targetReq = p.target_candidates || 400;
-      const isTargetAchieved = joinedCandidates.length >= targetReq || p.user_id === ceoPartnerProfile?.id;
 
       let calculatedShare = 0;
-      if (isActive && isTargetAchieved) {
+      // Every active partner sees his holding-% share of the pool. The candidate target stays visible as information only.
+      if (isActive) {
         calculatedShare = (netRevenue * currentHoldingPct) / 100;
       }
 

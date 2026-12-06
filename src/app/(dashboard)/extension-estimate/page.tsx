@@ -87,7 +87,7 @@ export default function ExtensionEstimatePage() {
           setTempFloorModes(parsedData.floor_modes);
         }
       } catch (e) {
-        console.error("Error parsing saved data", e);
+        
       }
     }
   }, []);
@@ -134,7 +134,7 @@ export default function ExtensionEstimatePage() {
         .select('client_name, representative_name');
 
       if (error) {
-        console.error("Supabase Error:", error);
+        
         return;
       }
 
@@ -181,7 +181,7 @@ export default function ExtensionEstimatePage() {
     const combinedFloorArea = calculatedSubArea + otherArea;
 
     if (plotNum > 0 && combinedFloorArea > plotNum) {
-      console.warn(`Validation Warning: Total area for ${floor} (${combinedFloorArea} SQ.FT) exceeds Plot Area (${plotNum} SQ.FT)!`);
+      
     }
 
     const updatedSubArea = { length: validL, width: validW, area: calculatedSubArea };

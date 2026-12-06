@@ -45,18 +45,18 @@ async function queryWithFallback(table: string, cols: string, build: (q: any) =>
     const res = await build(supabase.from(table).select(list.join(', ')));
     if (!res.error) {
       colsCache.set(table, list.join(', '));
-      console.log(`[dashboard] ${table}: ${Math.round(performance.now() - t0)}ms (${res.data?.length ?? 0} rows)`);
+      
       return res;
     }
     const m = /column [\w]+\.(\w+) does not exist/i.exec(res.error.message || '');
     if (!m) break;
-    console.warn(`[dashboard] ${table}.${m[1]} DB me nahi hai -> list se hata diya`);
+    
     list = list.filter((c) => c !== m[1] && !c.endsWith(`:${m[1]}`));
   }
 
-  console.warn(`[dashboard] ${table}: select('*') fallback`);
+  
   const res = await build(supabase.from(table).select('*'));
-  console.log(`[dashboard] ${table} (*): ${Math.round(performance.now() - t0)}ms (${res.data?.length ?? 0} rows)`);
+  
   return res;
 }
 
@@ -310,7 +310,7 @@ export default function DashboardPage() {
         };
         setUserData(nextUserData);
 
-        console.log(`[dashboard] auth+profile: ${Math.round(performance.now() - tStart)}ms`);
+        
         if (!queriesPromise || cachedIsAdmin !== isAdmin) queriesPromise = runQueries(isAdmin);
         const [partnerRes, misRes, estRes, svcRes, rechargeRes] = await queriesPromise;
 
@@ -323,7 +323,7 @@ export default function DashboardPage() {
           const isUserApproved = isAdmin || profile?.approval_status === 'APPROVED';
           const shouldShowPromo = !userIsPartner && !isAdmin && !promoSeen && !promoClicked && isUserApproved;
           if (shouldShowPromo) setTimeout(() => setShowPartnerPromo(true), 1500);
-        } catch (err) { console.error(err); }
+        } catch (err) {  }
         setPromoChecked(true);
 
         // State / city mapping (user_id -> state). The admin's all-users map is loaded AFTER the first paint (below).
@@ -333,7 +333,7 @@ export default function DashboardPage() {
         profileCityMap.set(user.id, profile?.city || 'Unknown');
 
         /* ---------- MIS_RECORDS (PRIMARY) ---------- */
-        if (misRes.error) console.error('MIS fetch error:', misRes.error);
+        if (misRes.error) {}
         const misData: any[] = misRes.data || [];
         const misMap = new Map<string, any>();
         misData.forEach((item: any) => { if (item.ref_no) misMap.set(item.ref_no, item); });
@@ -356,7 +356,7 @@ export default function DashboardPage() {
         }));
 
         /* ---------- ESTIMATES (SECONDARY) ---------- */
-        if (estRes.error) console.error('Estimates fetch error:', estRes.error);
+        if (estRes.error) {}
         const formattedEstimates = ((estRes.data as any[]) || [])
           .filter((item: any) => !item.ref_no || !misMap.has(item.ref_no))
           .map((item: any) => ({
@@ -376,7 +376,7 @@ export default function DashboardPage() {
           }));
 
         /* ---------- SERVICE_RECORDS ---------- */
-        if (svcRes.error) console.error('Service fetch error:', svcRes.error);
+        if (svcRes.error) {}
         const formattedServices = ((svcRes.data as any[]) || []).map((item: any) => {
           let extractedName = item.customer_name;
           if (!extractedName) {
@@ -416,7 +416,7 @@ export default function DashboardPage() {
         const combined = [...formattedMIS, ...formattedEstimates, ...formattedServices];
         combined.sort((a, b) => new Date(b.created_date).getTime() - new Date(a.created_date).getTime());
 
-        console.log(`[dashboard] TOTAL load: ${Math.round(performance.now() - tStart)}ms`);
+        
         let latestList = combined;
         let latestUsers = 0;
         const recharges = rechargeRes.data || [];
@@ -475,7 +475,7 @@ export default function DashboardPage() {
           })().catch(() => {});
         }
       } catch (err) {
-        console.error('[dashboard] load error:', err);
+        
       } finally {
         setDataLoading(false);
       }
@@ -492,7 +492,7 @@ export default function DashboardPage() {
   };
 
   // Admin: sound + system notification (desktop & mobile) the moment a user submits a recharge request
-  const { permission: alertPermission, enable: enableAlerts } = useRechargeAlerts(
+  const { permission: alertPermission, enable: enableAlerts, caseRefundCount } = useRechargeAlerts(
     userData.isAdmin && !!userData.uuid,
     () => fetchRecharges(userData.uuid, true)
   );
@@ -720,6 +720,15 @@ export default function DashboardPage() {
               🔔 Enable Alerts
             </button>
           )}
+          {userData.isAdmin && caseRefundCount > 0 && (
+            <button
+              onClick={() => router.push('/admin-dashboard#caseRefunds')}
+              title="Pending case refund requests"
+              className="px-2.5 py-1.5 rounded-full bg-amber-500 hover:bg-amber-600 text-white text-[10px] sm:text-xs font-black uppercase tracking-wide shadow cursor-pointer shrink-0"
+            >
+              ↩ Case Refund ({caseRefundCount})
+            </button>
+          )}
           {userData.isApprover && <ApprovalNotificationBell />}
 
           {/* Notification - hidden on mobile for Admin / CEO / Co-Partner, visible for everyone else */}
@@ -761,6 +770,12 @@ export default function DashboardPage() {
                         </button>
                       )}
                     </div>
+                  )}
+                  {userData.isAdmin && caseRefundCount > 0 && (
+                    <button onClick={() => { setShowNotifications(false); router.push('/admin-dashboard#caseRefunds'); }} className="w-full text-left bg-amber-50 p-3 rounded-xl border border-amber-300 shadow-sm cursor-pointer">
+                      <p className="font-bold text-xs text-amber-800">{caseRefundCount} case refund request(s) waiting</p>
+                      <p className="text-[11px] text-slate-600">Tap to review in Admin Dashboard</p>
+                    </button>
                   )}
                   {isPendingApproval && (
                     <div className="bg-amber-50 p-3 rounded-xl border border-amber-200 shadow-sm">

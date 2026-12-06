@@ -135,7 +135,7 @@ async function getAccessToken(client: any): Promise<string | null> {
     try {
       const { data, error } = await client.auth.getSession();
       if (error) {
-        console.warn('[RBAC] getSession error:', error.message);
+        
       } else if (data?.session?.access_token) {
         const token = data.session.access_token;
         if (!isTokenExpired(token)) return token;
@@ -147,7 +147,7 @@ async function getAccessToken(client: any): Promise<string | null> {
         }
       }
     } catch (e) {
-      console.warn('[RBAC] getSession threw:', e);
+      
     }
   }
 
@@ -193,7 +193,7 @@ async function fetchEstimatesChunk(client: any, ids: string[]) {
         .order('id', { ascending: true })
         .range(from, from + PAGE_SIZE - 1);
       if (error) {
-        console.warn('[RBAC] estimates fetch error:', error.message);
+        
         return { rows, ok: false };
       }
       rows.push(...(data || []));
@@ -202,7 +202,7 @@ async function fetchEstimatesChunk(client: any, ids: string[]) {
     }
     return { rows, ok: true };
   } catch (e) {
-    console.warn('[RBAC] estimates fetch threw:', e);
+    
     return { rows, ok: false };
   }
 }
@@ -239,13 +239,13 @@ async function fetchServicesChunk(client: any, ids: string[]) {
       return { rows: [], ok: false };
     }
     if (!res.ok) {
-      console.warn('[RBAC] service-records API failed:', res.status);
+      
       return { rows: [], ok: false };
     }
     const json = await res.json();
     return { rows: (json.data || []) as any[], ok: true };
   } catch (e) {
-    console.warn('[RBAC] service-records fetch threw:', e);
+    
     return { rows: [], ok: false };
   }
 }

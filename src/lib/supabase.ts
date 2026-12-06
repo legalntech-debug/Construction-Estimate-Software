@@ -13,8 +13,12 @@ export const supabase = createBrowserClient(supabaseUrl, supabaseAnonKey, {
     getAll() {
       if (typeof document === 'undefined') return [];
       return document.cookie.split(';').map(cookie => {
-        const [name, value] = cookie.split('=');
-        return { name: name.trim(), value: decodeURIComponent(value || '') };
+        const i = cookie.indexOf('=');   // split at the FIRST '=' only (token values may contain '=')
+        const name = (i < 0 ? cookie : cookie.slice(0, i)).trim();
+        const raw = i < 0 ? '' : cookie.slice(i + 1);
+        let value = raw;
+        try { value = decodeURIComponent(raw); } catch { /* keep raw */ }
+        return { name, value };
       });
     },
     setAll(cookies) {

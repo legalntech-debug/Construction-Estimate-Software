@@ -109,7 +109,7 @@ async function verifyPaidOnServer(refNo?: string | null): Promise<boolean> {
       .maybeSingle();
     return !!mis && String(mis.platform_payment_status || "").toLowerCase() === "paid";
   } catch (err) {
-    console.error("[CERTIFICATE PRINT GUARD] Payment verification failed:", err);
+    
     return false;
   }
 }
@@ -216,7 +216,7 @@ export default function CertificatePreviewPage() {
           admin = String(email || "").toLowerCase() === OWNER_EMAIL;
         }
       } catch (err) {
-        console.error("[CERTIFICATE ADMIN CHECK] failed:", err);
+        
         admin = false; // fail closed: not admin
       }
       if (alive) {
@@ -263,13 +263,13 @@ export default function CertificatePreviewPage() {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [CERTIFICATE DB PRICING] ${targetState} = ₹${display.price}`);
+          
         } else {
           applyFallback();
-          console.log(`⚠️ [CERTIFICATE FALLBACK PRICING] ${targetState}`);
+          
         }
       } catch (err) {
-        console.error("[CERTIFICATE PRICING ERROR]", err);
+        
         if (alive) applyFallback();
       } finally {
         if (alive) setPricingLoading(false);
@@ -302,7 +302,7 @@ export default function CertificatePreviewPage() {
     try {
       parsed = JSON.parse(savedData);
     } catch (e) {
-      console.error("Error parsing certificate data", e);
+      
       return;
     }
 
@@ -433,7 +433,7 @@ export default function CertificatePreviewPage() {
         setIsDraft(false);
         setCurrentRefNo(refNo);
       } catch (err) {
-        console.error("[CERTIFICATE LOAD] payment status check failed:", err);
+        
         if (alive) showDraft(); // fail closed
       }
     })();
@@ -499,7 +499,7 @@ export default function CertificatePreviewPage() {
       // SAFETY: the page has a ref no but no estimates row exists for it (legacy / mis-only record).
       // Never fall through to the RPC here: with no id it would create a brand new record + a new ref no.
       if (hadRefNoAtStart && !activeId && !paymentData) {
-        console.warn("[CERTIFICATE SAVE] No estimates row for", activeRefNo, "- nothing to update, ref no kept.");
+        
         isSavingRef.current = false;
         setIsSaving(false);
         return true;
@@ -667,7 +667,7 @@ export default function CertificatePreviewPage() {
       } catch {}
       return true;
     } catch (err: any) {
-      console.error("[CERTIFICATE SAVE ERROR]", err);
+      
       alert("Error: " + (err?.message || "Failed to save certificate"));
       return false;
     } finally {
@@ -766,7 +766,7 @@ export default function CertificatePreviewPage() {
       const rzp = new (window as any).Razorpay(options);
       rzp.open();
     } catch (err: any) {
-      console.error("[CERTIFICATE PAYMENT INIT ERROR]", err);
+      
       alert("Payment initialization failed. " + (err?.message || "Please try again."));
       setIsBusy(false);
     }
@@ -917,7 +917,7 @@ export default function CertificatePreviewPage() {
         )
       );
     } catch (err) {
-      console.error("Print failed", err);
+      
     } finally {
       setIsBusy(false);
     }

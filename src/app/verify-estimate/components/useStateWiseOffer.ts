@@ -98,7 +98,7 @@ function buildOfferFromPricing(
    Fetch pricing for a state (exact + case-insensitive + wildcards)
    ============================================================ */
 async function fetchPricingForState(stateName: string) {
-  console.info('🔍 Fetching pricing for state:', stateName);
+  
 
   // Try 1: Exact match
   let { data: exact } = await supabase
@@ -108,7 +108,7 @@ async function fetchPricingForState(stateName: string) {
     .eq('active', true);
 
   if (exact && exact.length > 0) {
-    console.info('✅ Exact match found:', stateName);
+    
     return exact;
   }
 
@@ -120,7 +120,7 @@ async function fetchPricingForState(stateName: string) {
     .eq('active', true);
 
   if (ilike && ilike.length > 0) {
-    console.info('✅ Case-insensitive match found:', stateName);
+    
     return ilike;
   }
 
@@ -133,11 +133,11 @@ async function fetchPricingForState(stateName: string) {
     .eq('active', true);
 
   if (partial && partial.length > 0) {
-    console.info('✅ Partial match found using first word:', firstWord);
+    
     return partial;
   }
 
-  console.warn('❌ No pricing found for state:', stateName);
+  
   return [];
 }
 
@@ -161,12 +161,12 @@ async function fetchGeneralPricing() {
       .eq('active', true);
 
     if (data && data.length > 0) {
-      console.info('🎯 Using GENERAL offer from:', name);
+      
       return data;
     }
   }
 
-  console.warn('❌ No GENERAL/DEFAULT pricing found');
+  
   return [];
 }
 
@@ -183,7 +183,7 @@ async function getStateFromCoords(
     );
     if (!res.ok) return null;
     const data = await res.json();
-    console.info('🗺️ Reverse geocode response:', data);
+    
 
     const state =
       data?.principalSubdivision ||
@@ -194,7 +194,7 @@ async function getStateFromCoords(
 
     return state;
   } catch (err) {
-    console.error('Reverse geocode failed:', err);
+    
     return null;
   }
 }
@@ -209,7 +209,7 @@ export function useStateWiseOffer(refNo?: string) {
   const fetchOffer = useCallback(async () => {
     setOfferLoading(true);
     try {
-      console.info('🚀 Fetching offer...', { refNo });
+      
 
       /* ─── CASE 1: Existing User (has ref) ─── */
       if (refNo) {
@@ -228,7 +228,7 @@ export function useStateWiseOffer(refNo?: string) {
           ]);
 
           const user_id = estRes.data?.user_id || svcRes.data?.user_id;
-          console.info('👤 User ID from ref:', user_id);
+          
 
           if (user_id) {
             const { data: profile } = await supabase
@@ -238,13 +238,13 @@ export function useStateWiseOffer(refNo?: string) {
               .maybeSingle();
 
             const userState = profile?.state;
-            console.info('📍 User state:', userState);
+            
 
             if (userState) {
               const rows = await fetchPricingForState(userState);
               const offer = buildOfferFromPricing(rows, userState, 'REF');
               if (offer) {
-                console.info('✅ REF offer found:', offer);
+                
                 setOfferData(offer);
                 setOfferLoading(false);
                 return;
@@ -252,24 +252,24 @@ export function useStateWiseOffer(refNo?: string) {
             }
           }
 
-          console.info('⚠️ No REF-based offer, trying GENERAL...');
+          
           const generalRows = await fetchGeneralPricing();
           if (generalRows.length > 0) {
             const offer = buildOfferFromPricing(generalRows, 'All India', 'GENERAL');
             if (offer) {
-              console.info('✅ GENERAL offer (for existing user):', offer);
+              
               setOfferData(offer);
               setOfferLoading(false);
               return;
             }
           }
 
-          console.info('❌ Existing user — no offer anywhere. Skipping.');
+          
           setOfferData(null);
           setOfferLoading(false);
           return;
         } catch (err) {
-          console.error('Error in REF branch:', err);
+          
           const generalRows = await fetchGeneralPricing();
           if (generalRows.length > 0) {
             const offer = buildOfferFromPricing(generalRows, 'All India', 'GENERAL');
@@ -292,7 +292,7 @@ export function useStateWiseOffer(refNo?: string) {
       // LAYER 2A: Browser geolocation
       if (typeof navigator !== 'undefined' && navigator.geolocation) {
         try {
-          console.info('🌐 Requesting browser geolocation...');
+          
           const position: any = await new Promise((resolve, reject) => {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               timeout: 8000,
@@ -301,7 +301,7 @@ export function useStateWiseOffer(refNo?: string) {
             });
           });
 
-          console.info('📍 Coords received:', position.coords);
+          
           const state = await getStateFromCoords(
             position.coords.latitude,
             position.coords.longitude
@@ -310,31 +310,31 @@ export function useStateWiseOffer(refNo?: string) {
           if (state) {
             detectedState = state;
             source = 'BROWSER';
-            console.info('🎯 State from BROWSER:', state);
+            
           } else {
-            console.warn('⚠️ Reverse geocode returned null, trying IP...');
+            
           }
         } catch (err: any) {
-          console.info('🚫 Browser geo denied/unavailable:', err?.message || err);
+          
         }
       }
 
       // LAYER 2B: IP-based fallback
       if (!detectedState) {
         try {
-          console.info('🌐 Trying IP-based geolocation...');
+          
           const res = await fetch('https://ipapi.co/json/');
           if (res.ok) {
             const ipData = await res.json();
-            console.info('📍 IP data:', ipData);
+            
             if (ipData?.region) {
               detectedState = ipData.region;
               source = 'IP';
-              console.info('🎯 State from IP:', detectedState);
+              
             }
           }
         } catch (err) {
-          console.warn('IP geo failed:', err);
+          
         }
       }
 
@@ -343,7 +343,7 @@ export function useStateWiseOffer(refNo?: string) {
         const rows = await fetchPricingForState(detectedState);
         const offer = buildOfferFromPricing(rows, detectedState, source);
         if (offer) {
-          console.info('✅ Detected state offer:', offer);
+          
           setOfferData(offer);
           setOfferLoading(false);
           return;
@@ -351,22 +351,22 @@ export function useStateWiseOffer(refNo?: string) {
       }
 
       // LAYER 3: GENERAL offer
-      console.info('⚠️ No state-based offer, trying GENERAL...');
+      
       const generalRows = await fetchGeneralPricing();
       if (generalRows.length > 0) {
         const offer = buildOfferFromPricing(generalRows, 'All India', 'GENERAL');
         if (offer) {
-          console.info('✅ GENERAL offer:', offer);
+          
           setOfferData(offer);
           setOfferLoading(false);
           return;
         }
       }
 
-      console.warn('❌ No offer configured anywhere.');
+      
       setOfferData(null);
     } catch (err) {
-      console.error('Offer fetch error:', err);
+      
       setOfferData(null);
     } finally {
       setOfferLoading(false);

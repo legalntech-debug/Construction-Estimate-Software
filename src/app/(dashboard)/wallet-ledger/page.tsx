@@ -7,6 +7,7 @@ import emailjs from '@emailjs/browser';
 import { useSearchParams } from 'next/navigation';
 
 import WithdrawalModal from './components/WithdrawalModal';
+import CaseRefundModal from './components/CaseRefundModal';
 import AdminApprovalModal from './components/AdminApprovalModal';
 import CustomerProfileCard from './components/CustomerProfileCard';
 import RechargeModal from '../dashboard/components/RechargeModal';
@@ -41,6 +42,8 @@ interface Transaction {
   type: 'CREDIT' | 'DEBIT';
   amount: number;
   balance_after: number;
+  refund_of?: string;
+  is_case_refund?: boolean;
 }
 
 interface RefundRequest {
@@ -97,6 +100,7 @@ function WalletLedgerContent() {
   const [toDate, setToDate] = useState<string>('');
 
   const [showRefundModal, setShowRefundModal] = useState<boolean>(false);
+  const [showCaseRefund, setShowCaseRefund] = useState<boolean>(false);
   const [selectedRequest, setSelectedRequest] = useState<RefundRequest | null>(null);
 
   const [showOtpModal, setShowOtpModal] = useState<boolean>(false);
@@ -171,7 +175,7 @@ function WalletLedgerContent() {
     const debouncedFetch = () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
-        console.log('🔄 [Realtime] Ledger refresh triggered');
+        
         fetchLedgerData();
       }, 500);
     };
@@ -189,37 +193,37 @@ function WalletLedgerContent() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'wallet_transactions', filter: userFilter },
-        (p) => { console.log('📊 wallet_transactions:', p.eventType); debouncedFetch(); }
+        (p) => {  debouncedFetch(); }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'wallet_recharges', filter: userFilter },
-        (p) => { console.log('📊 wallet_recharges:', p.eventType); debouncedFetch(); }
+        (p) => {  debouncedFetch(); }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'estimates', filter: userFilter },
-        (p) => { console.log('📊 estimates:', p.eventType); debouncedFetch(); }
+        (p) => {  debouncedFetch(); }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'service_records', filter: userFilter },
-        (p) => { console.log('📊 service_records:', p.eventType); debouncedFetch(); }
+        (p) => {  debouncedFetch(); }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'wallet_refund_requests', filter: userFilter },
-        (p) => { console.log('📊 wallet_refund_requests:', p.eventType); debouncedFetch(); }
+        (p) => {  debouncedFetch(); }
       )
       .subscribe((status, err) => {
         if (status === 'SUBSCRIBED') {
-          console.log('✅ [Realtime] Ledger subscription connected');
+          
         } else if (status === 'CHANNEL_ERROR') {
-          console.error('❌ [Realtime] Channel error:', err);
+          
         } else if (status === 'TIMED_OUT') {
-          console.warn('⚠️ [Realtime] Subscription timed out');
+          
         } else if (status === 'CLOSED') {
-          console.log('🔌 [Realtime] Channel closed');
+          
         }
       });
 
@@ -231,7 +235,7 @@ function WalletLedgerContent() {
         supabaseClient.removeChannel(channelRef.current);
         channelRef.current = null;
       }
-      console.log('🧹 [Realtime] Ledger subscription cleaned up');
+      
     };
   }, [selectedUserId, isAuthenticated, selectedMonth, fromDate, toDate, profile?.id]);
 
@@ -390,6 +394,26 @@ function WalletLedgerContent() {
     setAuthLoading(false);
   };
 
+  // Automatic refund check: duplicate charges / empty (failed) services of this user are refunded by the database itself
+  const [autoRefundNote, setAutoRefundNote] = useState<string>('');
+  useEffect(() => {
+    if (!isAuthenticated || !profile?.id) return;
+    const t = (profile.user_type || '').trim().toLowerCase();
+    const rl = (profile.role || '').trim().toLowerCase();
+    if (t === 'admin' || t === 'administrator' || t === 'founder' || rl === 'admin') return;
+    let alive = true;
+    (async () => {
+      try {
+        const { data, error } = await supabaseClient.rpc('auto_refund_scan');
+        if (error || !alive || !Array.isArray(data) || data.length === 0) return;
+        setAutoRefundNote(data.map((x: any) => `${x.ref_no}: ₹${x.amount} refunded (${x.reason === 'DUPLICATE' ? 'charged twice' : 'service not generated'})`).join('  |  '));
+        fetchLedgerData();
+      } catch { /* function not installed yet */ }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated, profile?.id]);
+
   const fetchLedgerData = async () => {
     if (!selectedUserId) return;
     setLoading(true);
@@ -467,7 +491,7 @@ function WalletLedgerContent() {
         );
       }
     } catch (e) {
-      console.warn('Partner payouts fetch skipped:', e);
+      
     }
 
     let serviceQuery = supabaseClient.from('service_records').select('*').eq('user_id', selectedUserId);
@@ -478,8 +502,36 @@ function WalletLedgerContent() {
 
     let combinedTx: Transaction[] = [];
 
+    // Approved case refunds -> show which case was refunded (case ref, customer, case type)
+    const refundByCredit = new Map<string, any>();
+    try {
+      const { data: crr } = await supabaseClient
+        .from('case_refund_requests')
+        .select('ref_no, customer_name, case_type, credit_ref_no, user_id')
+        .eq('status', 'APPROVED')
+        .eq('user_id', selectedUserId);
+      (crr || []).forEach((x: any) => { if (x.credit_ref_no) refundByCredit.set(String(x.credit_ref_no), x); });
+    } catch { /* table not installed yet */ }
+
     if (walletTx) {
       walletTx.forEach((w: any) => {
+        const cr = refundByCredit.get(String(w.ref_no || ''));
+        if (cr) {
+          combinedTx.push({
+            id: w.id,
+            created_at: w.created_at,
+            ref_no: w.ref_no,
+            refund_of: cr.ref_no,
+            is_case_refund: true,
+            customer_name: cr.customer_name || currentTarget?.full_name || '',
+            case_type: cr.case_type || 'Case',
+            payment_mode: 'Wallet Credit',
+            type: 'CREDIT',
+            amount: Number(w.amount),
+            balance_after: 0
+          });
+          return;
+        }
         combinedTx.push({
           id: w.id,
           created_at: w.created_at,
@@ -751,7 +803,7 @@ function WalletLedgerContent() {
     const qPaymentMode = filterPaymentMode.trim().toLowerCase();
     const qCredit = filterCredit.trim();
 
-    const txRef = (tx.ref_no || '').toLowerCase();
+    const txRef = ((tx.ref_no || '') + ' ' + (tx.refund_of || '')).toLowerCase();
     const txCustomer = (tx.customer_name || '').toLowerCase();
     const txCaseType = (tx.case_type || '').toLowerCase();
     const txPaymentMode = (tx.payment_mode || '').toLowerCase();
@@ -1026,6 +1078,15 @@ function WalletLedgerContent() {
             </div>
           )}
 
+          {!isAdmin && (
+            <button
+              onClick={() => setShowCaseRefund(true)}
+              className="w-full sm:w-auto px-4 py-2 rounded-lg text-xs sm:text-sm font-bold transition shadow whitespace-nowrap bg-amber-600 text-white hover:bg-amber-700"
+            >
+              Case Refund
+            </button>
+          )}
+
           <button 
             onClick={() => window.print()}
             className="w-full sm:w-auto flex items-center justify-center gap-2 bg-slate-900 text-white px-4 py-2 rounded-lg text-xs sm:text-sm font-bold hover:bg-slate-800 transition shadow whitespace-nowrap print:hidden"
@@ -1264,17 +1325,21 @@ function WalletLedgerContent() {
                       <td className="p-2 sm:p-3 font-bold text-slate-500">{index + 1}</td>
                       <td className="p-2 sm:p-3 text-xs">
                         <div className="font-mono text-blue-600 font-bold">
-                          {tx.ref_no || 'N/A'}
+                          {tx.is_case_refund ? 'CASE REFUND' : (tx.ref_no || 'N/A')}
                         </div>
+                        {tx.is_case_refund && (
+                          <div className="font-mono text-[10px] text-slate-600 mt-0.5 break-all">{tx.refund_of}</div>
+                        )}
                         {tx.utr_no && (
                           <div className="text-[9px] text-slate-500 font-sans mt-0.5">
                             UTR: {tx.utr_no}
                           </div>
                         )}
                       </td>
-                      <td className="p-2 sm:p-3 text-slate-600 whitespace-nowrap">{new Date(tx.created_at).toLocaleDateString()}</td>
+                      <td className="p-2 sm:p-3 text-slate-600 whitespace-nowrap"><div>{new Date(tx.created_at).toLocaleDateString('en-GB')}</div>
+                        <div className="text-[10px] text-slate-500 font-semibold">{new Date(tx.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}</div></td>
                       <td className="p-2 sm:p-3 font-medium text-slate-900 uppercase">{tx.customer_name || 'N/A'}</td>
-                      <td className="p-2 sm:p-3 text-slate-700 uppercase">{tx.case_type || 'N/A'}</td>
+                      <td className="p-2 sm:p-3 text-slate-700 uppercase">{tx.case_type || 'N/A'}{tx.is_case_refund && <div className="text-[10px] font-bold text-emerald-700 normal-case">Payment Refund</div>}</td>
                       <td className="p-2 sm:p-3 font-semibold text-slate-800">{tx.payment_mode || 'N/A'}</td>
                       <td className="p-2 sm:p-3 text-right font-black text-blue-600">{tx.type === 'CREDIT' ? `₹ ${tx.amount}` : '-'}</td>
                       <td className="p-2 sm:p-3 text-right font-black text-rose-600">{tx.type === 'DEBIT' ? `₹ ${tx.amount}` : '-'}</td>
@@ -1340,6 +1405,14 @@ function WalletLedgerContent() {
         supabaseClient={supabaseClient} 
       />
       
+      {autoRefundNote && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[110] max-w-[92vw] bg-emerald-600 text-white text-xs font-bold rounded-lg shadow-xl px-4 py-3 flex items-start gap-3">
+          <span>✅ Wrong / duplicate payment refunded to your wallet — {autoRefundNote}</span>
+          <button onClick={() => setAutoRefundNote('')} aria-label="Close">✕</button>
+        </div>
+      )}
+      <CaseRefundModal isOpen={showCaseRefund} onClose={() => setShowCaseRefund(false)} supabaseClient={supabaseClient} onSuccess={fetchLedgerData} />
+
       <AdminApprovalModal 
         selectedRequest={selectedRequest} 
         onClose={() => setSelectedRequest(null)} 

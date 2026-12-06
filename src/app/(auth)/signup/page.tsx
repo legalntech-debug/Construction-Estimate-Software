@@ -621,6 +621,9 @@ function SignupContent() {
                   <li>
                     <b>Wallet Balance:</b> Funds added to the platform wallet are non-transferable and non-refundable.
                   </li>
+                  <li>
+                    <b>Case Refund (Wrong Payment Only):</b> If a service was charged wrongly or your entered data is not shown, you may apply for a <b>Case Refund</b> from the Wallet Ledger <b>within 12 hours</b> of creating that service. Requests after 12 hours are not accepted. Maximum <b>2 refund requests per day</b> per account. Each request is reviewed by the admin; if approved, the amount is credited to your wallet and the record is removed from public verification. Wrong or repeated requests may be rejected.
+                  </li>
                 </ul>
               </div>
 

@@ -2,6 +2,7 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useRef, useDeferredValue } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { loadCaseInput } from "@/lib/caseInputSnapshot";
 import { FolderOpen, History, RotateCcw, Search } from "lucide-react";
 import HistoryModal from "../../components/HistoryModal";
 
@@ -98,6 +99,40 @@ const withSearchIndex = (row: any) => {
     .map((x) => String(x || "").toLowerCase())
     .join("\u0001");
   return row;
+};
+
+// ---------------------------------------------------------------------------
+// Estimate-type services + Route Map: case type -> (input page, storage key, canonical estimate_type)
+// "EXTENSION & RENOVATION" me "RENOVATION" bhi aata hai, isliye EXTENSION pehle check hota hai.
+// ---------------------------------------------------------------------------
+type EstimateKind = "NEW_CONSTRUCTION" | "RENOVATION" | "EXTENSION" | "REMAINING_WORK" | "ROUTE_MAP";
+
+const ESTIMATE_REOPEN_TARGETS: Record<EstimateKind, { route: string; storageKey: string; estimateType: string }> = {
+  NEW_CONSTRUCTION: { route: "/estimate", storageKey: "estimateData", estimateType: "NEW CONSTRUCTION" },
+  RENOVATION: { route: "/renovation-estimate", storageKey: "renovationEstimateData", estimateType: "RENOVATION" },
+  EXTENSION: { route: "/extension-estimate", storageKey: "extensionEstimateData", estimateType: "EXTENSION & RENOVATION" },
+  REMAINING_WORK: { route: "/remaining-work-estimate", storageKey: "estimateData", estimateType: "REMAINING WORK" },
+  ROUTE_MAP: { route: "/route-map", storageKey: "routeMapData", estimateType: "ROUTE MAP" },
+};
+
+// Har service ke input / preview storage keys: reopen se pehle sab saaf, taaki data mix na ho
+const ALL_ESTIMATE_STORAGE_KEYS = [
+  "estimateData", "estimatePreview",
+  "renovationEstimateData", "renovationEstimatePreview", "RenovationEstimatePreview",
+  "extensionEstimateData", "extensionEstimatePreview",
+  "routeMapData", "routeMapPreview",
+];
+
+const resolveEstimateKind = (record: any): EstimateKind => {
+  const raw = [record?.case_type, record?.estimate_type, record?.form_snapshot?.estimate_type]
+    .map((x) => String(x || "").toUpperCase().replace(/[_\-]+/g, " ").trim())
+    .filter(Boolean)
+    .join(" | ");
+  if (raw.includes("ROUTE")) return "ROUTE_MAP";
+  if (raw.includes("EXTENSION")) return "EXTENSION";
+  if (raw.includes("REMAINING")) return "REMAINING_WORK";
+  if (raw.includes("RENOVATION")) return "RENOVATION";
+  return "NEW_CONSTRUCTION";
 };
 
 export default function ReopenOldCase() {
@@ -213,7 +248,7 @@ export default function ReopenOldCase() {
             const chunkResults = await Promise.all(
               chunks.map((c) =>
                 fetchAllRows("mis_records", sel, (q) => q.in("ref_no", c)).catch((err) => {
-                  console.error("[REOPEN] mis_records fetch error:", err);
+                  
                   return [] as any[];
                 })
               )
@@ -227,7 +262,7 @@ export default function ReopenOldCase() {
             return await run(misSelect);
           } catch (e) {
             if (misSelect !== "*") { clearListSelectCache("mis_records"); return await run("*"); }
-            console.error("[REOPEN] mis_records fetch error:", e);
+            
             return [];
           }
         };
@@ -239,9 +274,9 @@ export default function ReopenOldCase() {
           } catch (e) {
             if (serviceSelect !== "*") {
               clearListSelectCache("service_records");
-              try { return await run("*"); } catch (e2) { console.error(e2); return []; }
+              try { return await run("*"); } catch (e2) {  return []; }
             }
-            console.error("[REOPEN] service_records fetch error:", e);
+            
             return [];
           }
         };
@@ -253,7 +288,7 @@ export default function ReopenOldCase() {
         setCases(combined);
         try { sessionStorage.setItem(cacheKey, JSON.stringify(combined)); } catch {}
       } catch (err) {
-        console.error(err);
+        
       } finally {
         if (alive) { setLoading(false); setRefreshing(false); }
       }
@@ -335,43 +370,82 @@ export default function ReopenOldCase() {
     }
 
     // ============================================================
-    // 2. Existing Estimate Reopen Logic (UNTOUCHED)
+    // 2. Estimate-type services + Route Map: har case apne HI input page par reopen hota hai
+    //    (case type / estimate_type se decide hota hai, kabhi default /estimate par nahi girta)
     // ============================================================
     const isPaidAlready = (record.status || "").toUpperCase() === "RECEIVED";
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const validId = uuidRegex.test(record.id) ? record.id : null;
 
-    const reopenData = {
+    const kind = resolveEstimateKind(record);
+    const target = ESTIMATE_REOPEN_TARGETS[kind];
+
+    let floorDetails: any = record.floor_details;
+    if (typeof floorDetails === "string") {
+      try { floorDetails = JSON.parse(floorDetails || "{}"); } catch { floorDetails = {}; }
+    }
+    const snap = record.form_snapshot && typeof record.form_snapshot === "object" ? record.form_snapshot : {};
+
+    const reopenData: any = {
+      ...(kind === "ROUTE_MAP" ? snap : {}),
       ref_no: record.ref_no,
       id: validId,
       customer_name: record.customer_name,
       client_name: record.client_name,
       representative: record.representative,
-      case_type: record.case_type,
+      case_type: target.estimateType,
+      estimate_type: target.estimateType, // input page isi se confirm karta hai ki ye data uski service ka hai
       total_value: record.fee,
       property_address: record.property_address || "",
       plot_area: record.plot_area || "",
       property_type: record.property_type || "HOUSE",
-      floor_details: typeof record.floor_details === 'string' ? JSON.parse(record.floor_details || '{}') : record.floor_details,
+      floor_details: floorDetails,
       rate_per_sqft: record.rate_per_sqft,
       isAlreadyPaid: isPaidAlready,
-      isReopenedCase: true
+      isReopenedCase: true,
     };
-
-    localStorage.removeItem("estimateData");
-    localStorage.removeItem("renovationEstimateData");
-    localStorage.removeItem("estimatePreview");
-    localStorage.removeItem("renovationEstimatePreview");
-
-    const caseType = (record.case_type || "").trim().toUpperCase();
-
-    if (caseType === "RENOVATION" || caseType.includes("RENOVATION")) {
-      localStorage.setItem("renovationEstimateData", JSON.stringify(reopenData));
-      router.push("/renovation-estimate");
-    } else {
-      localStorage.setItem("estimateData", JSON.stringify(reopenData));
-      router.push("/estimate");
+    if (kind === "EXTENSION" && floorDetails && typeof floorDetails === "object") {
+      reopenData.selected_floors = snap.selected_floors || Object.keys(floorDetails);
+      if (record._input_snapshot?.floor_modes) {
+        reopenData.floor_modes = record._input_snapshot.floor_modes;
+        if (record._input_snapshot.selected_floors) reopenData.selected_floors = record._input_snapshot.selected_floors;
+      } else if (snap.floor_modes) reopenData.floor_modes = snap.floor_modes;
+      else {
+        // Saved floor details carry which part (proposed / existing) was filled -> restore the same mode per floor
+        const modes: Record<string, string> = {};
+        Object.entries(floorDetails as Record<string, any>).forEach(([f, d]) => {
+          const hasP = Number(d?.proposed?.area || 0) > 0;
+          const hasE = Number(d?.existing?.area || 0) > 0;
+          modes[f] = hasP && hasE ? "BOTH" : hasE ? "EXISTING" : hasP ? "PROPOSED" : "BOTH";
+        });
+        reopenData.floor_modes = modes;
+      }
     }
+    if (kind === "REMAINING_WORK" && floorDetails && typeof floorDetails === "object") {
+      // Restore exactly the items that were chosen for each floor (not the full default list)
+      const cleanFloors: Record<string, any> = {};
+      const perFloor: Record<string, string[]> = {};
+      Object.entries(floorDetails as Record<string, any>).forEach(([f, d]) => {
+        const { items, ...rest } = d || {};
+        cleanFloors[f] = rest;
+        if (Array.isArray(items)) perFloor[f] = items;
+      });
+      reopenData.floor_details = cleanFloors;
+      reopenData.selected_floors = Object.keys(cleanFloors);
+      const savedInput = record._input_snapshot;
+      if (savedInput?.floor_wise_items && Object.keys(savedInput.floor_wise_items).length > 0) {
+        reopenData.floor_wise_items = savedInput.floor_wise_items;
+        reopenData.selected_items = savedInput.selected_items || Object.values(savedInput.floor_wise_items as Record<string, string[]>)[0] || [];
+      } else if (Object.keys(perFloor).length > 0) {
+        reopenData.floor_wise_items = perFloor;
+        reopenData.selected_items = perFloor[Object.keys(perFloor)[0]];
+      }
+    }
+
+    // Kisi dusri service ka purana data input page par na aaye
+    ALL_ESTIMATE_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k));
+    localStorage.setItem(target.storageKey, JSON.stringify(reopenData));
+    router.push(target.route);
   };
 
   // ✅ Reopen dabane par hi poora record (form_snapshot, floor_details, ...) laate hain
@@ -383,11 +457,25 @@ export default function ReopenOldCase() {
       const table = row.source_table || "mis_records";
       const { data, error } = await supabase.from(table).select("*").eq("id", row.id).maybeSingle();
       if (error || !data) throw error || new Error("Record not found");
+      const refNo = String((data as any).ref_no || "").trim();
+      if (refNo) {
+        const { data: rf } = await supabase
+          .from("case_refund_requests")
+          .select("status")
+          .ilike("ref_no", refNo)
+          .in("status", ["PENDING", "APPROVED"])
+          .limit(1);
+        if (rf && rf.length > 0) {
+          alert(`Is case (${refNo}) par refund request ${rf[0].status === "APPROVED" ? "approve ho chuki hai" : "pending hai"}, isliye ise reopen nahi kiya ja sakta.`);
+          return;
+        }
+      }
       const full =
         table === "service_records"
           ? normalizeServiceRow(data)
           : { ...data, created_date: (data as any).created_date || (data as any).created_at };
-      handleReopen(full);
+      const inputSnap = await loadCaseInput((full as any).ref_no);
+      handleReopen(inputSnap ? { ...full, _input_snapshot: inputSnap } : full);
     } catch (e: any) {
       alert("Case load nahi ho paya: " + (e?.message || e));
     } finally {

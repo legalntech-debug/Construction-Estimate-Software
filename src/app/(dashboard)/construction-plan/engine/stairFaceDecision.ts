@@ -150,7 +150,7 @@ export function decideStairFace(
       const allOk = b.fitAll && b.okCount === items.length;
       return { face: b.face, allOk, summary: lines.join(" | ") };
     } catch (e) {
-      console.warn("[STAIR DECISION] fail -> planner ka face use hoga", e);
+      
       return null;
     }
   })();

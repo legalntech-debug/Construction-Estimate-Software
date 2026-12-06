@@ -131,11 +131,7 @@ export default function ConstructionPlanInput() {
       const saved = JSON.parse(raw);
       if (!saved || typeof saved !== "object") return;
 
-      console.log("[REOPEN] Restoring construction plan data:", {
-        refNo: saved.ref_no || saved.refNo,
-        plotShape: saved.plotShape,
-        selectedFloors: saved.selectedFloors,
-      });
+      
 
       if (saved.selectedClientName) setSelectedClientName(saved.selectedClientName);
       if (saved.representative) setRepresentative(saved.representative);
@@ -246,9 +242,9 @@ export default function ConstructionPlanInput() {
       if (saved.feeMode) setFeeMode(saved.feeMode);
 
       hasRestoredRef.current = true;
-      console.log("[REOPEN] ✅ Construction plan data restored successfully");
+      
     } catch (e) {
-      console.error("[REOPEN] Failed to restore construction plan data:", e);
+      
     } finally {
       try {
         localStorage.removeItem("constructionPlanData");
@@ -384,7 +380,7 @@ export default function ConstructionPlanInput() {
         .select('client_name, representative_name');
       
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 
@@ -597,16 +593,10 @@ export default function ConstructionPlanInput() {
       if (typeof console !== 'undefined') {
         const stairRoom = gfResult.rooms.find(r => String(r.name || '').toUpperCase().includes('STAIR'));
         const livingRoom = gfResult.rooms.find(r => String(r.name || '').toUpperCase().includes('LIVING'));
-        console.log('[PARENT] Ground floor stair extracted:', {
-          stairInfo,
-          stairRoom: stairRoom ? { x: stairRoom.x, y: stairRoom.y, w: stairRoom.w, h: stairRoom.h, name: stairRoom.name } : null,
-          livingRoom: livingRoom ? { x: livingRoom.x, y: livingRoom.y, w: livingRoom.w, h: livingRoom.h, name: livingRoom.name } : null,
-          program,
-          totalRooms: gfResult.rooms.length,
-        });
+        
       }
     } catch (err) {
-      console.error('[PARENT] Ground floor stair extraction failed:', err);
+      
       setGroundStairPos(null);
       setGroundStairOffset(null);
       setGroundFloorProgram([]);
@@ -707,7 +697,7 @@ export default function ConstructionPlanInput() {
         next.area = finalA * finalC;
       }
 
-      console.log('[UPDATE DIM]', { side, field, val, totalFeet, next });
+      
       return next;
     });
   };
@@ -889,20 +879,7 @@ export default function ConstructionPlanInput() {
         }
       });
 
-      console.log("[GENERATE] State check:", {
-        plotDimensions,
-        dimDetails,
-        safePlotDimensions,
-        safePlotArea,
-        customerName,
-        selectedClientName,
-        representative,
-        roadFacingOption,
-        plotShape,
-        parkingSide,
-        selectedFloors,
-        floorData: safeFloorData,
-      });
+      
 
       const inputPayload = {
         sectionCuts,
@@ -1002,19 +979,7 @@ export default function ConstructionPlanInput() {
         previewVersion: 2,
       };
 
-      console.log("[GENERATE] Final previewPayload:", {
-        plotDimensions: previewPayload.plotDimensions,
-        plotArea: previewPayload.plotArea,
-        customerName: previewPayload.customerName,
-        selectedClientName: previewPayload.selectedClientName,
-        representative: previewPayload.representative,
-        roadFacingOption: previewPayload.roadFacingOption,
-        plotShape: previewPayload.plotShape,
-        boundaries: previewPayload.boundaries,
-        floorDataKeys: Object.keys(previewPayload.floorData || {}),
-        groundFloorRoomsCount:
-          (previewPayload.floorData?.["GROUND FLOOR"]?.rooms || []).length,
-      });
+      
 
       localStorage.setItem("construction_plan_preview_data", JSON.stringify(previewPayload));
       localStorage.setItem("constructionPlanData", JSON.stringify(previewPayload));
@@ -1022,7 +987,7 @@ export default function ConstructionPlanInput() {
       router.push("/construction-plan-preview");
 
     } catch (error) {
-      console.error("Construction plan generation failed:", error);
+      
       alert("Plan generation failed. Please check plot, floor size and room requirements.");
     }
   };
@@ -1071,7 +1036,7 @@ export default function ConstructionPlanInput() {
         groundFloorProgram,
       });
     } catch (error) {
-      console.warn("Live construction-plan generation preview fallback:", error);
+      
       return null;
     }
     // customerName, propertyAddress, selectedClientName, representative, caseType and

@@ -11,11 +11,11 @@ export function handleConstructionPlanReopen({
   router,
 }: HandleConstructionPlanReopenArgs): void {
   if (!record) {
-    console.warn("[CONSTRUCTION-PLAN REOPEN] No record provided");
+    
     return;
   }
 
-  console.log("[CONSTRUCTION-PLAN REOPEN] Case detected:", record.ref_no);
+  
 
   const snapshot = record.form_snapshot || {};
 
@@ -103,22 +103,14 @@ export function handleConstructionPlanReopen({
     if (record.ref_no) {
       localStorage.setItem("constructionPlanRefNo", record.ref_no);
       localStorage.setItem("constructionPlanReopen", "true");
-      console.log(
-        "[CONSTRUCTION-PLAN REOPEN] ✅ Ref No. + Reopen flag saved:",
-        record.ref_no
-      );
+      
     } else {
-      console.warn(
-        "[CONSTRUCTION-PLAN REOPEN] ⚠️ record.ref_no missing"
-      );
+      
     }
 
-    console.log("[CONSTRUCTION-PLAN REOPEN] ✅ Data saved to localStorage");
+    
   } catch (e) {
-    console.error(
-      "[CONSTRUCTION-PLAN REOPEN] Failed to save localStorage:",
-      e
-    );
+    
   }
 
   router.push("/construction-plan");

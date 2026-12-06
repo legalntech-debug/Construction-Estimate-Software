@@ -117,7 +117,7 @@ export default function EstimatePage() {
           session.user.email === 'legalntech@gmail.com'
         );
       } catch (err) {
-        console.error("Access check error:", err);
+        
       }
     };
 
@@ -180,7 +180,7 @@ export default function EstimatePage() {
           setAmount(Number(totalArea) * Number(parsed.rate_per_sqft || 0));
         }
       } catch (e) {
-        console.error("Failed to parse saved estimate:", e);
+        
       }
     }
   }, []);
@@ -192,7 +192,7 @@ export default function EstimatePage() {
         .select('client_name, representative_name');
       
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 
@@ -423,7 +423,7 @@ export default function EstimatePage() {
         .update({ fee: finalFee, user_id: user.id })
         .eq('ref_no', finalRefNo);
         
-      if (updateError) console.error("Error updating fee:", updateError.message);
+      if (updateError) {}
     }
 
     const residentialActiveFloors = selectedFloors.filter((f) => f !== "BASEMENT" && f !== "TOWER");
@@ -605,7 +605,7 @@ export default function EstimatePage() {
             }} 
             className={`col-span-1 md:col-span-9 border border-black p-2.5 uppercase text-left text-sm sm:text-lg resize-y overflow-hidden placeholder:text-gray-400 placeholder:normal-case ${!isClientFilled ? 'bg-gray-100 cursor-not-allowed opacity-60' : ''}`} 
             rows={1} 
-            placeholder="e.g. Mr. Raju Dubela, s/o Premchand"
+            placeholder="FILL HERE (e.g. Mr. Raju Dubela, s/o Premchand)"
           />
         </div>
         <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-2 md:gap-4">
@@ -620,7 +620,7 @@ export default function EstimatePage() {
             }} 
             className={`col-span-1 md:col-span-9 border border-black p-2.5 uppercase text-left text-sm sm:text-lg resize-y overflow-hidden placeholder:text-gray-400 placeholder:normal-case ${!isCustomerFilled ? 'bg-gray-100 cursor-not-allowed opacity-60' : ''}`} 
             rows={2} 
-            placeholder="e.g. PLOT NO. 110,VATIKA COLONY, ON LAND SURVEY NO. 23, Vill. Rajgarh, Tehsil Sardarpur, Distt. Dhar, State MP"
+            placeholder="FILL HERE (e.g. 110 PATEL MARG, Vill. Rajgarh, Tehsil Sardarpur, Distt. Dhar, State MP)"
           />
         </div>
       </div>

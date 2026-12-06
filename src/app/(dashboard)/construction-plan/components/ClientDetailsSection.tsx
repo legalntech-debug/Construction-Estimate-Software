@@ -13,6 +13,8 @@ const CASE_TYPE_FEE_MAP: Record<string, string> = {
   "DEED_DRAFT": "drafting_fee",
 };
 
+const CLIENT_FIELDS_PREF_KEY = "planShowClientFields";
+
 interface ClientDetailsSectionProps {
   caseType: string;
   setCaseType: (val: string) => void;
@@ -51,9 +53,26 @@ export default function ClientDetailsSection({
   propertyAddress,
   setPropertyAddress,
 }: ClientDetailsSectionProps) {
-  const [showClientName, setShowClientName] = useState(true);
-  const [showRepresentative, setShowRepresentative] = useState(true);
-  const [autoFetchedFee, setAutoFetchedFee] = useState<number>(0);
+  // Same behaviour as New Construction: Client Name / Representative are hidden by default (preference remembered),
+  // the AUTO fee is fetched silently in the background and is NOT shown - only MANUAL asks for an amount.
+  const [showClientFields, setShowClientFields] = useState(false);
+  const [, setAutoFetchedFee] = useState<number>(0);
+
+  useEffect(() => {
+    try { if (localStorage.getItem(CLIENT_FIELDS_PREF_KEY) === "1") setShowClientFields(true); } catch {}
+  }, []);
+  // a restored / handed-over case that already has client details must show them
+  useEffect(() => {
+    if ((selectedClientName || "").trim() || (representative || "").trim()) setShowClientFields(true);
+  }, [selectedClientName, representative]);
+
+  const toggleClientFields = () => {
+    const next = !showClientFields;
+    setShowClientFields(next);
+    try { localStorage.setItem(CLIENT_FIELDS_PREF_KEY, next ? "1" : "0"); } catch {}
+  };
+  const clientRequired = showClientFields || (selectedClientName || "").trim() !== "" || (representative || "").trim() !== "";
+  const isClientFilled = !clientRequired || ((selectedClientName || "").trim() !== "" && (representative || "").trim() !== "");
 
   // ✅ DYNAMIC AUTO FEE FETCH — Client + Representative + CaseType
   useEffect(() => {
@@ -81,7 +100,7 @@ export default function ClientDetailsSection({
           CASE_TYPE_FEE_MAP[String(caseType).trim().toUpperCase()] ||
           "estimate_fee";
 
-        console.log("🔍 Auto-Fee → client:", trimmedClient, "| rep:", trimmedRep, "| column:", feeColumn);
+        
 
         // ✅ STEP 1: Client + Representative DONO pe match karo
         let query = supabase
@@ -97,7 +116,7 @@ export default function ClientDetailsSection({
         const { data, error } = await query.limit(1);
 
         if (error) {
-          console.error("❌ Auto-Fee error:", error);
+          
           setAutoFetchedFee(0);
           setManualFee(0);
           return;
@@ -107,7 +126,7 @@ export default function ClientDetailsSection({
         let clientRow = data && data.length > 0 ? data[0] : null;
 
         if (!clientRow) {
-          console.log("⚠️ Auto-Fee: Rep-specific match not found, trying client-only fallback...");
+          
           const { data: fallbackData } = await supabase
             .from("clients")
             .select("client_id, client_name, representative_name, estimate_fee, plan_fee, route_map_fee, drafting_fee")
@@ -118,23 +137,23 @@ export default function ClientDetailsSection({
         }
 
         if (!clientRow) {
-          console.warn("❌ Auto-Fee: No client found for:", trimmedClient);
+          
           setAutoFetchedFee(0);
           setManualFee(0);
           return;
         }
 
-        console.log("✅ Auto-Fee matched row:", clientRow);
+        
 
         const rawFee = clientRow[feeColumn as keyof typeof clientRow];
         const feeValue = Number(rawFee ?? 0);
 
-        console.log("✅ Auto-Fee → final value:", feeValue);
+        
 
         setAutoFetchedFee(feeValue);
         setManualFee(feeValue);
       } catch (err) {
-        console.error("❌ Auto-Fee exception:", err);
+        
         setAutoFetchedFee(0);
         setManualFee(0);
       }
@@ -171,16 +190,6 @@ export default function ClientDetailsSection({
             <option value="MANUAL">MANUAL</option>
           </select>
 
-          {feeMode === "AUTO" && (
-            <input
-              type="number"
-              value={autoFetchedFee}
-              readOnly
-              className="w-full border border-black p-2 md:p-1 mt-1 text-center bg-gray-100 text-xs md:text-sm font-bold text-blue-700 cursor-not-allowed"
-              title="Auto-fetched from client+representative based on case type"
-            />
-          )}
-
           {feeMode === "MANUAL" && (
             <input
               type="number"
@@ -192,21 +201,11 @@ export default function ClientDetailsSection({
           )}
         </div>
 
-        {/* CLIENT NAME */}
-        <div className="col-span-1 md:col-span-2">
-          <div className="flex justify-between items-center">
-            <label className="font-bold block text-[10pt] md:text-[12pt]">CLIENT NAME</label>
-            <button
-              type="button"
-              onClick={() => setShowClientName(!showClientName)}
-              className="text-xs text-gray-500 hover:text-black"
-              title={showClientName ? "Hide field" : "Show field"}
-            >
-              {showClientName ? "👁️" : "👁️‍🗨️"}
-            </button>
-          </div>
-          {showClientName && (
-            <>
+        {showClientFields ? (
+          <>
+            {/* CLIENT NAME */}
+            <div className="col-span-1 md:col-span-2">
+              <label className="font-bold block text-[10pt] md:text-[12pt]">CLIENT NAME</label>
               <input
                 list="clients-list"
                 value={selectedClientName}
@@ -219,25 +218,22 @@ export default function ClientDetailsSection({
                   <option key={i} value={name} />
                 ))}
               </datalist>
-            </>
-          )}
-        </div>
+            </div>
 
-        {/* REPRESENTATIVE */}
-        <div className="col-span-1 md:col-span-2">
-          <div className="flex justify-between items-center">
-            <label className="font-bold block text-[10pt] md:text-[12pt]">REPRESENTATIVE</label>
-            <button
-              type="button"
-              onClick={() => setShowRepresentative(!showRepresentative)}
-              className="text-xs text-gray-500 hover:text-black"
-              title={showRepresentative ? "Hide field" : "Show field"}
-            >
-              {showRepresentative ? "👁️" : "👁️‍🗨️"}
-            </button>
-          </div>
-          {showRepresentative && (
-            <>
+            {/* REPRESENTATIVE */}
+            <div className="col-span-1 md:col-span-2">
+              <div className="flex items-center justify-between">
+                <label className="font-bold block text-[10pt] md:text-[12pt]">REPRESENTATIVE</label>
+                <button
+                  type="button"
+                  onClick={toggleClientFields}
+                  title="Hide Client Name & Representative"
+                  aria-label="Hide Client Name and Representative"
+                  className="p-1 border border-black bg-white hover:bg-black hover:text-white transition-colors text-xs leading-none"
+                >
+                  🙈
+                </button>
+              </div>
               <input
                 list="reps-list"
                 value={representative}
@@ -250,9 +246,26 @@ export default function ClientDetailsSection({
                   <option key={i} value={rep} />
                 ))}
               </datalist>
-            </>
-          )}
-        </div>
+            </div>
+          </>
+        ) : (
+          <div className="col-span-2 md:col-span-4 flex items-end">
+            <button
+              type="button"
+              onClick={toggleClientFields}
+              title="Show Client Name & Representative"
+              aria-label="Show Client Name and Representative"
+              className="w-full h-[38px] md:h-[42px] flex items-center justify-center gap-2 px-2 border-2 border-dashed border-black bg-white text-xs md:text-sm font-bold uppercase tracking-wide hover:bg-black hover:text-white transition-colors"
+            >
+              <span>👁️</span>
+              <span className="truncate">
+                {(selectedClientName || "").trim()
+                  ? `CLIENT: ${selectedClientName}${(representative || "").trim() ? " · " + representative : ""}`
+                  : "SHOW CLIENT & REPRESENTATIVE"}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* CUSTOMER NAME & PROPERTY ADDRESS */}
@@ -264,7 +277,8 @@ export default function ClientDetailsSection({
           <textarea
             value={customerName}
             onChange={(e) => setCustomerName(e.target.value)}
-            className="col-span-1 md:col-span-9 border border-black p-2 uppercase text-left text-base md:text-lg bg-white"
+            disabled={!isClientFilled}
+            className={`col-span-1 md:col-span-9 border border-black p-2 uppercase text-left text-base md:text-lg ${!isClientFilled ? "bg-gray-100 cursor-not-allowed opacity-60" : "bg-white"}`}
             rows={1}
           />
         </div>
@@ -275,7 +289,8 @@ export default function ClientDetailsSection({
           <textarea
             value={propertyAddress}
             onChange={(e) => setPropertyAddress(e.target.value)}
-            className="col-span-1 md:col-span-9 border border-black p-2 uppercase text-left text-base md:text-lg bg-white"
+            disabled={!isClientFilled}
+            className={`col-span-1 md:col-span-9 border border-black p-2 uppercase text-left text-base md:text-lg ${!isClientFilled ? "bg-gray-100 cursor-not-allowed opacity-60" : "bg-white"}`}
             rows={2}
           />
         </div>

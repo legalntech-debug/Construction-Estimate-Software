@@ -709,7 +709,7 @@ export default function AccessControlPage() {
         .select('*');
 
       if (profilesError) {
-        console.error('Error fetching profiles:', profilesError);
+        
       }
 
       const [estRes, srvRes] = await Promise.all([
@@ -764,7 +764,7 @@ export default function AccessControlPage() {
 
       setProfiles(sortedProfiles);
     } catch (err) {
-      console.error('Error fetching access control data:', err);
+      
     } finally {
       setLoading(false);
     }

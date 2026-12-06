@@ -18,7 +18,7 @@ export default function DeedDraftingPage() {
           setCurrentRefNo(parsedData.ref_no || parsedData.refNo);
         }
       } catch (e) {
-        console.error("Error parsing saved deed draft data:", e);
+        
       }
     }
   }, []);

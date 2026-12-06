@@ -7,7 +7,7 @@ if ((pdfMake as any).vfs === undefined) {
     const fonts = pdfFonts as any;
     (pdfMake as any).vfs = fonts.pdfMake ? fonts.pdfMake.vfs : fonts.vfs;
   } catch (e) {
-    console.warn('VFS setup error:', e);
+    
   }
 }
 

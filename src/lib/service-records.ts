@@ -1,6 +1,7 @@
 // src/lib/service-records.ts
 
 import { supabase } from "@/lib/supabase";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
 import { checkChangesNeedRepayment, isRefNoExpired } from "./stringSimilarity";
 
 // ============================================================
@@ -65,6 +66,8 @@ export async function createOrUpdateServiceRecord(
   payload: ServiceRecordPayload
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   try {
+    // Reopen + re-generate must not reset a RECEIVED / WAIVED fee status back to pending
+    const keepStatus = await resolveKeepStatus(payload.ref_no, payload.status || "finalized");
     const { data, error } = await supabase.rpc("rpc_save_map_service", {
       p_ref_no: payload.ref_no,
       p_user_id: payload.user_id || null,
@@ -95,7 +98,7 @@ export async function createOrUpdateServiceRecord(
       p_boundary_south: payload.boundary_south || null,
       p_form_snapshot: payload.form_snapshot || null,
       p_fee_mode: payload.fee_mode || "Auto",
-      p_status: payload.status || "finalized",
+      p_status: keepStatus,
     });
 
     if (error) throw error;
@@ -103,7 +106,7 @@ export async function createOrUpdateServiceRecord(
     // RPC returns TABLE(ref_no, operation)
     return { success: true, data: data?.[0] };
   } catch (err: any) {
-    console.error("[RPC rpc_save_map_service ERROR]", err);
+    
     return { success: false, error: err.message };
   }
 }
@@ -178,7 +181,7 @@ export async function getServiceRecord(ref_no: string) {
     .maybeSingle();
 
   if (error) {
-    console.error("[GET SERVICE RECORD ERROR]", error);
+    
     return null;
   }
   return data;
@@ -405,7 +408,7 @@ export async function generateNextRefNo(
     .eq('case_type', caseType);
 
   if (error) {
-    console.error('[generateNextRefNo] Count error:', error);
+    
   }
 
   const seq = (count || 0) + 1;

@@ -167,18 +167,13 @@ export function generateAllCandidates(request: MultiCandidateRequest): MultiCand
   const topCandidateId = candidates.find(c => c.isValid)?.id || null;
 
   if (typeof console !== 'undefined') {
-    console.groupCollapsed('[CANDIDATE GENERATOR] RESULTS');
-    console.log('Total candidates:', candidates.length);
+    
+    
     for (const c of candidates) {
-      console.log(
-        `${c.strategy.padEnd(22)} | total=${c.score.total.toString().padStart(3)} | ` +
-        `vastu=${c.score.vastu} circ=${c.score.circulation} space=${c.score.space} ` +
-        `light=${c.score.lighting} plumb=${c.score.plumbing} | ` +
-        `valid=${c.isValid} | rooms=${c.rooms.length}`
-      );
+      
     }
-    console.log('Top candidate:', topCandidateId);
-    console.groupEnd();
+    
+    
   }
 
   return { candidates, topCandidateId };

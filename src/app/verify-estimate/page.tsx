@@ -108,6 +108,16 @@ export default function VerifyEstimate() {
         serviceQuery.order('created_at', { ascending: false }),
       ]);
 
+      // cases whose payment was refunded must not appear in public verification
+      let refunded = new Set<string>();
+      try {
+        const { data: rr } = await supabase.rpc('refunded_refs');
+        if (Array.isArray(rr)) refunded = new Set(rr.map((x: string) => String(x).toLowerCase()));
+      } catch { /* function not installed yet -> show everything */ }
+      const notRefunded = (r: any) => !refunded.has(String(r?.ref_no || '').trim().toLowerCase());
+      estRes.data = (estRes.data || []).filter(notRefunded);
+      srvRes.data = (srvRes.data || []).filter(notRefunded);
+
       const normalizedEstimates = (estRes.data || []).map((item: any) => {
         const snapshot = item.estimate_snapshot || {};
         return {
@@ -182,7 +192,7 @@ export default function VerifyEstimate() {
 
       setResults(merged);
     } catch (err) {
-      console.error('Execution error:', err);
+      
       setResults([]);
     } finally {
       setLoading(false);
@@ -219,7 +229,7 @@ export default function VerifyEstimate() {
         logoImg.onerror = () => resolve(false);
       });
     } catch (err) {
-      console.warn('Logo load failed', err);
+      
     }
 
     doc.setFont('helvetica', 'bold');
@@ -568,7 +578,7 @@ export default function VerifyEstimate() {
         { align: "center" }
       );
     } catch (qrErr) {
-      console.warn("QR generation failed:", qrErr);
+      
     }
 
     const fileName = `${item.case_type || 'Report'}_${item.ref_no || 'report'}.pdf`;

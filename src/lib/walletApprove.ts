@@ -41,7 +41,7 @@ export async function approveRecharge(
       }
       return { ok: false, reason: d.reason === 'already_processed' ? 'already_processed' : 'error', message: d.reason };
     }
-    console.error('[approveRecharge] approve_wallet_recharge_once RPC failed:', rpc.error.code, rpc.error.message, rpc.error.details, rpc.error.hint);
+    
     // NO client-side fallback: the double-credit bug came from exactly that read-modify-write. Stop instead.
     const missing = rpc.error.code === 'PGRST202' || rpc.error.code === '42883' || /could not find the function/i.test(rpc.error.message || '');
     return {

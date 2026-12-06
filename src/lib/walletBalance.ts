@@ -74,7 +74,7 @@ export async function syncWalletBalance(db: Db, userId: string): Promise<number 
     if (error) throw new Error(error.message);
     return bal;
   } catch (e) {
-    console.warn('[wallet] sync failed:', e);
+    
     return null;
   }
 }

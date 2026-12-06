@@ -83,7 +83,7 @@ export function handleSubdivisionPlanReopen({ record, router }: HandleSubdivisio
       localStorage.setItem("subdivisionPlanReopen", "true");
     }
   } catch (e) {
-    console.error("[SUBDIVISION-PLAN REOPEN] Failed to save localStorage:", e);
+    
   }
 
   // open the INPUT form, fully filled — Generate then goes to the preview with the same Ref No.

@@ -1,7 +1,9 @@
 "use client";
 
+import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useState, useRef } from "react";
 import { supabase } from "@/lib/supabase";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
@@ -101,7 +103,7 @@ async function verifyPaidOnServer(refNo?: string | null): Promise<boolean> {
     const { data: mis } = await supabase.from("mis_records").select("platform_payment_status").eq("ref_no", refNo).maybeSingle();
     return !!mis && String(mis.platform_payment_status || "").toLowerCase() === "paid";
   } catch (err) {
-    console.error("[PRINT GUARD] Payment verification failed:", err);
+    
     return false;
   }
 }
@@ -285,7 +287,7 @@ export default function EstimatePreviewPage() {
       setIsPaid(true);
       setRequiresPayment(false);
     } catch (err) {
-      console.error("Error checking payment status:", err);
+      
     }
   };
 
@@ -322,7 +324,7 @@ export default function EstimatePreviewPage() {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [ESTIMATE DB PRICING] ${targetState} = ₹${display.price}`);
+          
         } else {
           // ✅ Fallback: hardcoded pricing.ts
           const fallbackPrice = getItemRate(targetState, "estimate");
@@ -335,10 +337,10 @@ export default function EstimatePreviewPage() {
             savings: 0,
             isFromDB: false,
           });
-          console.log(`⚠️ [ESTIMATE FALLBACK PRICING] ${targetState} = ₹${fallbackPrice}`);
+          
         }
       } catch (err) {
-        console.error("[ESTIMATE PRICING FETCH ERROR]", err);
+        
         if (!alive) return;
         const fallbackPrice = getItemRate(targetState, "estimate");
         setGatewayFeeAmount(fallbackPrice);
@@ -384,7 +386,7 @@ export default function EstimatePreviewPage() {
           });
         }
       } catch (err) {
-        console.error("Error loading estimate from storage:", err);
+        
       }
     };
     loadEstimateFromStorage();
@@ -456,7 +458,7 @@ const handleRazorpayPayment = () => handlePayment();
       document.body.classList.add("print-authorized");
       await printAfterRender();
     } catch (error) {
-      console.error("Save failed", error);
+      
     } finally {
       setIsSaving(false);
     }
@@ -737,7 +739,7 @@ const handleRazorpayPayment = () => handlePayment();
       if (!(await ensureSavedAndVerified())) return;
       downloadBlob(await buildPdfBlob());
     } catch (err) {
-      console.error("PDF error:", err);
+      
       alert("Could not create the PDF. Please try again.");
     } finally {
       setIsPdfBusy(false);
@@ -763,7 +765,7 @@ const handleRazorpayPayment = () => handlePayment();
       }
     } catch (err: any) {
       if (err?.name !== "AbortError") {
-        console.error("Share error:", err);
+        
         alert("Sharing failed. Please use 'Download PDF' instead.");
       }
     } finally {
@@ -1109,7 +1111,7 @@ const handleSaveAndFinalize = async (paymentData?: any): Promise<boolean> => {
       p_total_builtup_area: Number(estimate?.total_builtup_area || 0),
       p_total_construction_cost: Number(estimate?.total_value || 0),
       p_ref_no: activeRefNo,
-      p_status: 'pending',
+      p_status: await resolveKeepStatus(activeRefNo, 'pending'),
       p_payment_status: paymentData?.p_payment_status || 'paid',
       // On an update of an already paid ref no keep the original payment details
       p_order_id: paymentData?.p_order_id || estimate?.order_id || null,
@@ -1152,7 +1154,7 @@ const handleSaveAndFinalize = async (paymentData?: any): Promise<boolean> => {
     }
     return false;
   } catch (error: any) {
-    console.error("Save Error:", error);
+    
     alert("Error: " + (error.message || "Failed to save data"));
     return false;
   } finally {
@@ -1253,11 +1255,7 @@ const resolvedState =
 
 setEstimateStateName(resolvedState);
 
-console.log('🎯 [STATE RESOLVED]', {
-  from_estimate: workingEstimate.state_name || workingEstimate.state || workingEstimate.stateName,
-  from_user: currentUser?.state,
-  final: resolvedState
-});
+
 
       // ✅ Robust check for payment/received status from MIS or Reopen Case
       const statusCheck = (workingEstimate.status || "").trim().toUpperCase();
@@ -2272,6 +2270,7 @@ const actionsBlock = (
       </button>
     )}
 
+        <MakePlanButton estimate={estimate} />
     <button
       onClick={() => {
         // Keep the entered data (and ref no) in localStorage so the input form is still filled

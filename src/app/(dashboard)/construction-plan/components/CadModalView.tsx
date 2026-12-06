@@ -485,13 +485,13 @@ export default function CadModalView({
 
   useEffect(() => {
     if (isCadModalOpen) {
-      console.log("--- CAD MODAL DATA CHECK ---");
-      console.log("1. Plot Dimensions:", plotDimensions);
-      console.log("2. Selected Floors:", selectedFloors);
-      console.log("3. Floor Data:", floorData);
-      console.log("4. Road Facing:", roadFacingOption);
-      console.log("5. Floor Rooms:", floorRooms);
-      console.log("6. Planning Mode:", planningMode);
+      
+      
+      
+      
+      
+      
+      
     }
   }, [isCadModalOpen, plotDimensions, selectedFloors, floorData, roadFacingOption, floorRooms, planningMode]);
 

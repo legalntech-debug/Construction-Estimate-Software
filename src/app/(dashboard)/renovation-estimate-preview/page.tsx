@@ -1,7 +1,9 @@
 "use client";
 
+import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
@@ -206,7 +208,7 @@ export default function RenovationEstimatePreview() {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [RENOVATION DB PRICING] ${targetState} = ₹${display.price}`);
+          
         } else {
           const fallbackPrice = getItemRate(targetState, "estimate");
           setGatewayFeeAmount(fallbackPrice);
@@ -218,10 +220,10 @@ export default function RenovationEstimatePreview() {
             savings: 0,
             isFromDB: false,
           });
-          console.log(`⚠️ [RENOVATION FALLBACK PRICING] ${targetState} = ₹${fallbackPrice}`);
+          
         }
       } catch (err) {
-        console.error("[RENOVATION PRICING FETCH ERROR]", err);
+        
         if (!alive) return;
         const fallbackPrice = getItemRate(targetState, "estimate");
         setGatewayFeeAmount(fallbackPrice);
@@ -305,7 +307,7 @@ export default function RenovationEstimatePreview() {
       setIsPaid(true);
       setRequiresPayment(false);
     } catch (err) {
-      console.error("Error checking payment status:", err);
+      
     }
   };
 
@@ -344,7 +346,7 @@ export default function RenovationEstimatePreview() {
           }
         }
       } catch (err) {
-        console.error("Error loading estimate from storage:", err);
+        
       }
     };
 
@@ -408,7 +410,7 @@ export default function RenovationEstimatePreview() {
       if (!ok) return;
       await printAfterRender();
     } catch (error) {
-      console.error("Save failed", error);
+      
     } finally {
       setIsSaving(false);
     }
@@ -630,7 +632,7 @@ export default function RenovationEstimatePreview() {
       if (!(await ensureSaved())) return;
       downloadBlob(await buildPdfBlob());
     } catch (err) {
-      console.error("PDF error:", err);
+      
       alert("PDF nahi ban paya. Kripya dobara try karein.");
     } finally {
       setIsPdfBusy(false);
@@ -656,7 +658,7 @@ export default function RenovationEstimatePreview() {
       }
     } catch (err: any) {
       if (err?.name !== "AbortError") {
-        console.error("Share error:", err);
+        
         alert("Share nahi ho paya. Kripya 'Download PDF' use karein.");
       }
     } finally {
@@ -724,7 +726,7 @@ export default function RenovationEstimatePreview() {
             // After payment, stay on the finalized page (with ref no); no automatic print or redirect
             window.scrollTo({ top: 0, behavior: "smooth" });
           } catch (error) {
-            console.error("Payment sync error:", error);
+            
             alert("Payment successful but system failed to update status.");
           }
         },
@@ -738,7 +740,7 @@ export default function RenovationEstimatePreview() {
       const rzp = new (window as any).Razorpay(options);
       rzp.open();
     } catch (err) {
-      console.error("Payment Error:", err);
+      
       alert("Payment initialization failed. Please try again.");
     }
   };
@@ -837,7 +839,7 @@ export default function RenovationEstimatePreview() {
       .maybeSingle();
 
     if (error) {
-      console.error("Supabase Query Error:", error);
+      
       return 0;
     }
 
@@ -955,7 +957,7 @@ if (shouldGenerateNewRef && !estimate?.id) {
   0
 ),
   p_ref_no: activeRefNo,
-  p_status: 'Pending',
+  p_status: await resolveKeepStatus(activeRefNo, 'Pending'),
   p_payment_status: paymentData?.p_payment_status || estimate?.payment_status || 'paid',
   p_order_id: paymentData?.p_order_id || estimate?.order_id || null,
   p_payment_id: paymentData?.p_payment_id || estimate?.payment_id || estimate?.razorpay_payment_id || null,
@@ -994,7 +996,7 @@ if (shouldGenerateNewRef && !estimate?.id) {
       }
       return false;
     } catch (error: any) {
-      console.error("Save Error:", error);
+      
       alert("Error: " + (error.message || "Failed to save data"));
       return false;
     } finally {
@@ -1072,7 +1074,7 @@ if (shouldGenerateNewRef && !estimate?.id) {
             }
           }
         } catch (err) {
-          console.error("Error matching existing estimate:", err);
+          
         }
       }
       if (!workingEstimate.ref_no || workingEstimate.ref_no.includes("...") || workingEstimate.ref_no.startsWith("TEMP")) {
@@ -1910,6 +1912,7 @@ const actionsBlock = (
           </button>
         )}
 
+        <MakePlanButton estimate={estimate} />
         <button
           onClick={() => {
             goingToFormRef.current = true;

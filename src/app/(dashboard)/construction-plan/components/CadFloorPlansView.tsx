@@ -746,7 +746,7 @@ export default function CadFloorPlansView({
     if (!cadStairDebugCache.has(k)) {
       cadStairDebugCache.add(k);
       const shape = stairDecision.face === "LEFT" || stairDecision.face === "RIGHT" ? "C-SHAPE (side entry)" : "U-SHAPE (front entry)";
-      (stairDecision.allOk ? console.info : console.warn)(
+      (stairDecision.allOk ? (() => {}) : (() => {}))(
         `[STAIR DECISION] ${shape} face=${stairDecision.face} allFloorsOk=${stairDecision.allOk}`, stairDecision.summary
       );
     }
@@ -880,16 +880,11 @@ export default function CadFloorPlansView({
         const debugKey = `${floorName}-${roomList.length}-${roomList.map(r => r.name).join(',')}`;
         if (typeof console !== 'undefined' && !cadStairDebugCache.has(debugKey)) {
           cadStairDebugCache.add(debugKey);
-          console.groupCollapsed(`[CAD ROOMS DEBUG] ${floorName}`);
+          
           roomList.forEach((r: any) => {
-            console.log(`  → ${r.name}`, {
-              x: r.x, y: r.y, w: r.w, h: r.h,
-              type: r.type,
-              hasEmbeddedStair: !!r.embeddedStair,
-              doors: r.doors?.length || 0,
-            });
+            
           });
-          console.groupEnd();
+          
         }
 
         const renderBoxesForValidation: RenderedRoomBox[] = roomList.map((r) => ({
@@ -925,7 +920,7 @@ export default function CadFloorPlansView({
               };
             }
           } catch (e) {
-            console.warn("validationEngine execution fallback:", e);
+            
           }
         }
 

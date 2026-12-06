@@ -105,7 +105,7 @@ async function localChangeCheck(
 
     const nameChange = changePercent(data.customer_name || "", customerName);
     const addressChange = changePercent(data.property_address || "", propertyAddress);
-    console.log("[LOCAL CHANGE CHECK]", { refNo, nameChange, addressChange, limit: MAX_CHANGE_PERCENT });
+    
 
     return {
       nameChange,
@@ -113,7 +113,7 @@ async function localChangeCheck(
       exceeds: nameChange > MAX_CHANGE_PERCENT || addressChange > MAX_CHANGE_PERCENT,
     };
   } catch (err) {
-    console.error("[LOCAL CHANGE CHECK ERROR]", err);
+    
     return null;
   }
 }
@@ -141,8 +141,8 @@ async function ensureFeeColumns(
       )
       .eq("ref_no", refNo)
       .maybeSingle();
-    if (readErr) { console.error("[FEE COLUMNS] read failed", readErr); return false; }
-    if (!cur) { console.error("[FEE COLUMNS] record not found / not readable (RLS?)", refNo); return false; }
+    if (readErr) {  return false; }
+    if (!cur) {  return false; }
 
     const newFee = fee !== undefined ? Number(fee) : Number(cur.user_payment ?? 0);
     const newMode = feeMode || cur.fee_mode || "Auto";
@@ -167,7 +167,7 @@ async function ensureFeeColumns(
       p_fee_mode: newMode,
       p_status: cur.status,
     });
-    if (rpcErr) { console.error("[FEE COLUMNS] rpc failed", rpcErr); return false; }
+    if (rpcErr) {  return false; }
 
     // verify
     const { data: after } = await supabase
@@ -176,13 +176,13 @@ async function ensureFeeColumns(
       .eq("ref_no", refNo)
       .maybeSingle();
     if (!after || Number(after.user_payment ?? 0) !== newFee) {
-      console.error("[FEE COLUMNS] verify failed — value row me nahi mili", { refNo, wanted: newFee, after });
+      
       return false;
     }
-    console.log("[FEE COLUMNS] saved", { refNo, ...after });
+    
     return true;
   } catch (err) {
-    console.error("[FEE COLUMNS ERROR]", err);
+    
     return false;
   }
 }
@@ -265,7 +265,7 @@ export default function PaymentGateway({
         const row = await fetchPricingRow(pricingItem, stateName, userCategory);
         if (alive) setPricingRow(row);
       } catch (err) {
-        console.error("[PRICING FETCH ERROR]", err);
+        
       } finally {
         if (alive) setPricingLoading(false);
       }
@@ -292,11 +292,11 @@ export default function PaymentGateway({
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.async = true;
     script.onload = () => {
-      console.log("[PAYMENT GATEWAY] Razorpay script loaded");
+      
       setScriptLoaded(true);
     };
     script.onerror = () => {
-      console.error("[PAYMENT GATEWAY] Script load failed");
+      
       setPaymentError("Payment gateway load failed. Please refresh.");
     };
     document.body.appendChild(script);
@@ -350,7 +350,7 @@ export default function PaymentGateway({
         );
         if (!alive) return;
 
-        console.log("[PAYMENT GATEWAY / REUSE CHECK]", { candidateRef, status });
+        
 
         // 3) Map status to our state
         if (status?.status === "ADMIN_OVERRIDE") {
@@ -407,7 +407,7 @@ export default function PaymentGateway({
           setReuseStatus({ type: "new", reason: "none" });
         }
       } catch (err) {
-        console.error("[PAYMENT GATEWAY / REUSE CHECK ERROR]", err);
+        
         // Fail-closed: error par naya payment maango
         if (alive) {
           setEffectiveRefNo("DRAFT");
@@ -462,7 +462,7 @@ export default function PaymentGateway({
           });
           await ensureFeeColumns(reuseStatus.refNo, (extraFields as any)?.user_payment, (extraFields as any)?.fee_mode);
         } catch (err) {
-          console.error("[AUTO UPDATE MINOR CHANGE ERROR]", err);
+          
         }
       }
            const reuseRef = (reuseStatus && "refNo" in reuseStatus ? reuseStatus.refNo : undefined) || effectiveRefNo;
@@ -478,7 +478,7 @@ export default function PaymentGateway({
           { customer_name: customerName, property_address: propertyAddress },
           isAdminUser
         );
-        console.log("[HANDLE PAYMENT / REUSE CHECK]", rs);
+        
 
         if (rs?.status === "ADMIN_OVERRIDE") {
           setIsPaid(true);
@@ -511,12 +511,12 @@ export default function PaymentGateway({
           return;
         }
         if (rs?.status === "EXPIRED") {
-          console.warn("[REPRINT] Expired — new payment required");
+          
         } else if (rs?.status === "PAID_MAJOR_CHANGE") {
-          console.warn("[REPRINT] Major change — new payment required:", rs.reason);
+          
         }
       } catch (err) {
-        console.error("[REPRINT CHECK ERROR]", err);
+        
       }
     }
 
@@ -610,14 +610,14 @@ export default function PaymentGateway({
       ...extraFields,
     });
     if (!saved.success) {
-      console.error("[SERVICE RECORD SAVE ERROR]", saved.error);
+      
       if (viaWallet) throw new Error("The record could not be saved, so nothing was charged. Please try again.");
     } else {
-      console.log("[SERVICE RECORD] ✅ Saved with ref:", finalRefNo);
+      
       try {
         await ensureFeeColumns(finalRefNo, (extraFields as any)?.user_payment, (extraFields as any)?.fee_mode);
       } catch (feeErr) {
-        console.error("[FEE COLUMNS ERROR]", feeErr);
+        
       }
     }
 
@@ -676,10 +676,10 @@ export default function PaymentGateway({
 
         handler: async function (response: any) {
           try {
-            console.log("[PAYMENT] Razorpay success:", response);
+            
             await completeNewPayment(response, verifiedCharge, false);
           } catch (err: any) {
-            console.error("[PAYMENT HANDLER ERROR]", err);
+            
             setPaymentError(err.message || "Payment processing failed");
             setPaymentLoading(false);
             onPaymentError?.(err.message);
@@ -710,13 +710,13 @@ export default function PaymentGateway({
       razorpay.open();
 
       razorpay.on("payment.failed", function (response: any) {
-        console.error("[PAYMENT FAILED]", response.error);
+        
         setPaymentError(response.error.description || "Payment failed");
         setPaymentLoading(false);
         onPaymentError?.(response.error.description || "Payment failed");
       });
     } catch (err: any) {
-      console.error("[PAYMENT ERROR]", err);
+      
       setPaymentError(err.message || "Payment failed");
       setPaymentLoading(false);
       onPaymentError?.(err.message || "Payment failed");
@@ -757,7 +757,7 @@ export default function PaymentGateway({
       if (sig !== lastSyncedSigRef.current) {
         await autoUpdatePaidRecord(ref, fields);
         lastSyncedSigRef.current = sig;
-        console.log("[SYNC PAID RECORD] saved latest plan to", ref);
+        
       }
       // user_payment / fee_mode alag se verify (lib in columns ko skip kar sakta hai)
       const feeOk = await ensureFeeColumns(
@@ -767,7 +767,7 @@ export default function PaymentGateway({
       );
       return feeOk;
     } catch (err) {
-      console.error("[SYNC PAID RECORD ERROR]", err);
+      
       return false;
     }
   }, [

@@ -128,7 +128,7 @@ export default function RemainingWorkEstimateInputPage() {
           setFloorWiseItems(parsed.floor_wise_items);
         }
       } catch (e) {
-        console.error("Failed to parse saved estimate:", e);
+        
       }
     }
   }, []);
@@ -140,7 +140,7 @@ export default function RemainingWorkEstimateInputPage() {
         .select('client_name, representative_name');
       
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 

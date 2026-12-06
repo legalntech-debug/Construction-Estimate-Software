@@ -124,8 +124,41 @@ const HARD_NOT_REVENUE = new Set([
  */
 const SOFT_NOT_REVENUE = new Set(['PENDING', 'CREATED', 'UNPAID', 'ABANDONED', 'ATTEMPTED', 'INITIATED']);
 
+/* ---------- Finance context: refunded cases + internal (team) accounts ----------
+   Filled once per load by loadFinanceContext(); read by every revenue function below. */
+let REFUNDED_REFS = new Set<string>();
+let INTERNAL_USER_IDS = new Set<string>();
+export const setRefundedRefs = (refs: Iterable<string>) => { REFUNDED_REFS = new Set(Array.from(refs).map((r) => String(r).trim().toLowerCase())); };
+export const setInternalUserIds = (ids: Iterable<string>) => { INTERNAL_USER_IDS = new Set(Array.from(ids).filter(Boolean).map(String)); };
+/** Admin, CEO, co-partners, marketing / support: their own test usage is shown in revenue but cut before profit. */
+export const isInternalUser = (userId: unknown, adminUserId?: string): boolean => {
+  const id = String(userId ?? '');
+  return !!id && ((!!adminUserId && id === adminUserId) || INTERNAL_USER_IDS.has(id));
+};
+export const isRefundedRef = (tx: any): boolean => {
+  const ref = String(tx?.ref_no ?? tx?.reference_no ?? '').trim().toLowerCase();
+  return !!ref && REFUNDED_REFS.has(ref);
+};
+
+/** Loads approved case refunds + team accounts. Small queries; failures leave the previous values in place. */
+export async function loadFinanceContext(supabase: any): Promise<void> {
+  try {
+    const [ref, prof, par] = await Promise.all([
+      supabase.from('case_refund_requests').select('ref_no').eq('status', 'APPROVED').limit(5000),
+      supabase.from('profiles').select('id, role').or('role.ilike.%admin%,role.ilike.%ceo%,role.ilike.%partner%,role.ilike.%marketing%,role.ilike.%support%').limit(500),
+      supabase.from('partners').select('user_id').limit(500),
+    ]);
+    if (!ref.error) setRefundedRefs((ref.data || []).map((x: any) => x.ref_no));
+    const ids: string[] = [EXCLUDED_ADMIN_USER_ID];
+    if (!prof.error) (prof.data || []).forEach((x: any) => ids.push(x.id));
+    if (!par.error) (par.data || []).forEach((x: any) => ids.push(x.user_id));
+    setInternalUserIds(ids);
+  } catch { /* keep previous */ }
+}
+
 /** A row counts as earned revenue unless it is failed / refunded, or unpaid with no gateway payment id. */
 export const isRevenueRow = (tx: any): boolean => {
+  if (isRefundedRef(tx)) return false;
   const s = norm(tx?.payment_status);
   if (HARD_NOT_REVENUE.has(s)) return false;
   if (SOFT_NOT_REVENUE.has(s)) return hasGatewayPayment(tx);
@@ -319,7 +352,7 @@ export function summarizeRevenue(txns: any[], opts: { excludeUserId?: string } =
   const s: RevenueSummary = { total: 0, gateway: 0, wallet: 0, count: 0, gatewayCount: 0, walletCount: 0, excludedCount: 0 };
   for (const tx of txns) {
     if (!isRevenueRow(tx)) { s.excludedCount++; continue; }
-    if (opts.excludeUserId && tx.user_id === opts.excludeUserId) continue;
+    if (isInternalUser(tx.user_id, opts.excludeUserId)) continue;
     const amt = resolveAmount(tx);
     if (amt <= 0) continue;
     s.total += amt;
@@ -628,7 +661,7 @@ export function revenueByMonth(txns: any[], adminUserId?: string): Map<string, M
     if (!k) continue;
     const r = out.get(k) ?? { gross: 0, admin: 0, gateway: 0, wallet: 0 };
     r.gross += amt;
-    if (adminUserId && tx.user_id === adminUserId) r.admin += amt;
+    if (isInternalUser(tx.user_id, adminUserId)) r.admin += amt;
     else if (hasGatewayPayment(tx)) r.gateway += amt;
     else r.wallet += amt;
     out.set(k, r);
@@ -654,7 +687,7 @@ export function buildMonthlyTrend(
   const cash = new Map<string, number>();
   for (const rc of recharges || []) {
     if (rechargeBucket(rc.status) !== 'approved') continue;
-    if (opts.adminUserId && rc.user_id === opts.adminUserId) continue;
+    if (isInternalUser(rc.user_id, opts.adminUserId)) continue;
     const amt = toNum(rc.amount);
     const k = istMonthKey(rc.created_at);
     if (amt > 0 && k) cash.set(k, (cash.get(k) ?? 0) + amt);
@@ -673,7 +706,7 @@ export function revenueByFY(txns: any[], adminUserId?: string): { fy: string; re
   const m = new Map<string, { revenue: number; count: number }>();
   for (const tx of txns || []) {
     if (!isRevenueRow(tx)) continue;
-    if (adminUserId && tx.user_id === adminUserId) continue;
+    if (isInternalUser(tx.user_id, adminUserId)) continue;
     const amt = resolveAmount(tx);
     const fy = fyOf(tx.created_at);
     if (amt <= 0 || !fy) continue;
@@ -708,7 +741,7 @@ const emptySplit = (): RevenueSplit => ({
 
 const addToSplit = (r: RevenueSplit, tx: any, amt: number, adminUserId?: string) => {
   let bucket: SourceAmount;
-  if (adminUserId && tx.user_id === adminUserId) bucket = r.admin;
+  if (isInternalUser(tx.user_id, adminUserId)) bucket = r.admin;
   else {
     const svc = isServiceRecord(tx);
     const gw = hasGatewayPayment(tx);

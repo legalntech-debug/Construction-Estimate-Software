@@ -10,6 +10,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import PaymentGateway from "./components/PaymentGateway";
+import { MakeEstimateButton } from "@/app/components/CaseHandoffButtons";
 import { buildPlanPdf, downloadBlob, sharePdf } from "./planPdf";
 
 export default function ConstructionPlanPreview() {
@@ -42,7 +43,7 @@ export default function ConstructionPlanPreview() {
         localStorage.getItem("CONSTRUCTION_PLAN_INPUT");
       if (rawData) setPlanData(JSON.parse(rawData));
     } catch (err) {
-      console.error("Error loading preview data:", err);
+      
     } finally {
       setLoading(false);
     }
@@ -59,11 +60,11 @@ export default function ConstructionPlanPreview() {
       const savedRefNo = localStorage.getItem("constructionPlanRefNo");
       const reopenFlag = localStorage.getItem("constructionPlanReopen");
 
-      console.log("[REOPEN CHECK]", { savedRefNo, reopenFlag });
+      
 
       // ✅ CASE 1: Explicit reopen flag (verify/dashboard page se aaya) → ref restore
       if (reopenFlag === "true" && savedRefNo && savedRefNo !== "DRAFT") {
-        console.log("[REOPEN] Explicit flag detected. Restoring refNo:", savedRefNo);
+        
         setRefNo(savedRefNo);
         localStorage.removeItem("constructionPlanReopen");
         return;
@@ -75,16 +76,16 @@ export default function ConstructionPlanPreview() {
       //      - >15% change ya 60+ din → naya payment
       //    Isliye yahan ref delete MAT karo, warna reuse check skip ho jayega.
       if (savedRefNo && savedRefNo !== "DRAFT") {
-        console.log("[REOPEN] Ref preserved for reuse check:", savedRefNo);
+        
         setRefNo(savedRefNo);
         return;
       }
 
       // ✅ CASE 3: Koi saved ref nahi → fresh DRAFT
-      console.log("[NEW PLAN] No saved ref. Resetting to DRAFT");
+      
       setRefNo("DRAFT");
     } catch (err) {
-      console.error("[REOPEN CHECK ERROR]", err);
+      
       setRefNo("DRAFT");
     }
   }, [planData]);
@@ -105,7 +106,7 @@ export default function ConstructionPlanPreview() {
         const category = data?.user_type || data?.role || "INDIVIDUAL USER";
         setUserCategory(category.toUpperCase());
       } catch (err) {
-        console.error("[FETCH USER PROFILE ERROR]", err);
+        
       }
     };
     fetchUserProfile();
@@ -132,7 +133,7 @@ export default function ConstructionPlanPreview() {
       const formattedSeq = `P${String(globalSeq).padStart(3, '0')}`;
       return `LnT/${fy}/${firstName}/${formattedSeq}`;
     } catch (err) {
-      console.error("Ref No generation failed:", err);
+      
       const now = new Date();
       const fy = `${String(now.getFullYear()).slice(-2)}-${String(now.getFullYear() + 1).slice(-2)}`;
       // Fallback: kabhi P001 mat do (primary key ref_no collide hoga aur payment ke baad save fail hoga).
@@ -216,7 +217,7 @@ export default function ConstructionPlanPreview() {
     if (gL > 0 && gL < dimC - 0.01) fMos = Math.round((dimC - gL) * 100) / 100;
   }
   if (typeof window !== "undefined" && planData) {
-    console.log("[MOS DEBUG]", { frontMos, rearMos, leftMos, rightMos, sideMos: planData?.sideMos, resolved: { fMos, rMos, lMos, rtMos }, keys: Object.keys(planData) });
+    
   }
 
   const builtWidth = dimA - lMos - rtMos;
@@ -440,13 +441,13 @@ export default function ConstructionPlanPreview() {
       fee_mode: String(planData?.feeMode || "AUTO").toUpperCase() === "MANUAL" ? "Manual" : "Auto",
     },
     onPaymentSuccess: (paymentId, orderId, finalRefNo) => {
-      console.log("[PAYMENT SUCCESS]", { paymentId, orderId, finalRefNo });
+      
       if (finalRefNo) {
         setRefNo(finalRefNo);
         try { localStorage.setItem("constructionPlanRefNo", finalRefNo); } catch {}
       }
     },
-    onPaymentError: (error) => console.error("[PAYMENT ERROR]", error),
+    onPaymentError: (error) => void 0,
   });
 
   const canPrint = payment.isPaid || payment.isAdminUser;
@@ -529,12 +530,12 @@ export default function ConstructionPlanPreview() {
         .select("payment_status, razorpay_payment_id")
         .eq("ref_no", refNo)
         .maybeSingle();
-      if (error) { console.error("[SERVER VERIFY ERROR]", error); return false; }
+      if (error) {  return false; }
       const isPaid = data?.payment_status === "paid" && Boolean(data?.razorpay_payment_id) && data.razorpay_payment_id !== "ADMIN_FREE";
-      console.log("[SERVER VERIFY]", { refNo, isPaid, data });
+      
       return isPaid;
     } catch (err) {
-      console.error("[SERVER VERIFY EXCEPTION]", err);
+      
       return false;
     }
   }, [refNo, payment.isAdminUser]);
@@ -561,7 +562,7 @@ export default function ConstructionPlanPreview() {
       const blob = await makePdf();
       if (blob) downloadBlob(blob, pdfFileName);
     } catch (e) {
-      console.error("[PDF DOWNLOAD]", e);
+      
       alert("PDF banane me problem aayi, dobara try karein.");
     } finally { setPdfBusy(null); }
   }, [canPrint, pdfBusy, makePdf, pdfFileName]);
@@ -582,7 +583,7 @@ export default function ConstructionPlanPreview() {
         alert("PDF download ho gayi hai. Ab isse Gmail / WhatsApp me attach karke bhej dein.");
       }
     } catch (e) {
-      console.error("[PDF SHARE]", e);
+      
       alert("PDF share karne me problem aayi, dobara try karein.");
     } finally { setPdfBusy(null); }
   }, [canPrint, pdfBusy, makePdf, pdfFileName, refNo]);
@@ -599,7 +600,7 @@ export default function ConstructionPlanPreview() {
       if (w) w.location.href = URL.createObjectURL(blob);
       else downloadBlob(blob, pdfFileName);
     } catch (e) {
-      console.error("[PDF PRINT]", e);
+      
       w?.close();
       alert("PDF banane me problem aayi, dobara try karein.");
     } finally { setPdfBusy(null); }
@@ -926,6 +927,11 @@ export default function ConstructionPlanPreview() {
 
       <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"}`}>
         {payment.renderStatusMessage()}
+      </div>
+
+      {/* Make an estimate from this plan (client, customer, address, plot area and floor sizes are carried over) */}
+      <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} flex flex-wrap items-center gap-2 mb-2 print:hidden`}>
+        <MakeEstimateButton planData={planData} compact={isMobile} />
       </div>
 
       {/* ✅ PAID: DOWNLOAD / SHARE PDF */}

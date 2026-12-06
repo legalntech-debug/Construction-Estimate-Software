@@ -92,11 +92,11 @@ export default function SubdivisionPlanPreview() {
       const raw = localStorage.getItem("subdivision_plan_preview_data");
       if (raw) {
         const parsed = JSON.parse(raw);
-        console.log("[SUBDIV PREVIEW] Loaded planData:", parsed);
+        
         setPlanData(parsed);
       }
     } catch (err) {
-      console.error("Error loading subdivision preview:", err);
+      
     } finally {
       setLoading(false);
     }
@@ -202,7 +202,7 @@ export default function SubdivisionPlanPreview() {
           (data?.user_type || data?.role || "INDIVIDUAL USER").toUpperCase()
         );
       } catch (err) {
-        console.error("[SUBDIV PROFILE]", err);
+        
       }
     };
     fetchProfile();
@@ -356,7 +356,7 @@ export default function SubdivisionPlanPreview() {
         } catch {}
       }
     },
-    onPaymentError: (err) => console.error("[SUBDIV PAYMENT ERROR]", err),
+    onPaymentError: (err) => void 0,
   });
 
   const canPrint = payment.isPaid || payment.isAdminUser;
@@ -410,7 +410,7 @@ export default function SubdivisionPlanPreview() {
         .eq("ref_no", refNo)
         .maybeSingle();
       if (error) {
-        console.error("[SUBDIV SERVER VERIFY ERROR]", error);
+        
         return false;
       }
       return (
@@ -419,7 +419,7 @@ export default function SubdivisionPlanPreview() {
         data.razorpay_payment_id !== "ADMIN_FREE"
       );
     } catch (err) {
-      console.error("[SUBDIV SERVER VERIFY EXCEPTION]", err);
+      
       return false;
     }
   }, [refNo, payment.isAdminUser]);
@@ -451,7 +451,7 @@ export default function SubdivisionPlanPreview() {
     // Safe narrowing — avoids TS2339 even if TS fails to narrow the SignResult union.
     const fail = res as { ok: false; reason?: string; detail?: string };
     if (fail.reason !== "not_configured") {
-      console.warn("[PDF SIGN]", fail.detail);
+      
       alert("⚠️ Digital certificate sign nahi ho paya, PDF bina certificate ke ban gayi hai. Dobara try karein.");
     }
     return pdf;
@@ -464,7 +464,7 @@ export default function SubdivisionPlanPreview() {
       const blob = await makePdf();
       if (blob) downloadBlob(blob, pdfFileName);
     } catch (e) {
-      console.error("[PDF]", e);
+      
       alert("PDF banane me problem aayi, dobara try karein.");
     } finally {
       setPdfBusy(null);
@@ -488,7 +488,7 @@ export default function SubdivisionPlanPreview() {
         alert("PDF download ho gayi hai. Ab isse Gmail / WhatsApp me attach karke bhej dein.");
       }
     } catch (e) {
-      console.error("[PDF SHARE]", e);
+      
       alert("PDF share karne me problem aayi, dobara try karein.");
     } finally {
       setPdfBusy(null);
@@ -515,7 +515,7 @@ export default function SubdivisionPlanPreview() {
         if (w) w.location.href = URL.createObjectURL(blob);
         else downloadBlob(blob, pdfFileName);
       } catch (e) {
-        console.error("[PDF PRINT]", e);
+        
         w?.close();
         alert("PDF banane me problem aayi, dobara try karein.");
       } finally {

@@ -25,7 +25,6 @@ const SERVICE_CASE_TYPE_MAP: Record<string, string> = {
   '/remaining-work-estimate':   'estimate',
   '/construction-certificate':  'constructionCertificate',
   '/deed-drafting':             'drafting',
-  '/valuation-assessment':      'map',
   '/mis':                       'mis',
   '/reopen-old-case':           'reopen',
   '/document-management':       'documentManagement',
@@ -43,7 +42,6 @@ const SERVICE_LABELS: Record<string, string> = {
   '/remaining-work-estimate':   'Remaining Work Estimate',
   '/construction-certificate':  'Construction Certificate',
   '/deed-drafting':             'Deed Drafting',
-  '/valuation-assessment':      'Valuation Assessment',
   '/mis':                       'MIS Reports',
   '/reopen-old-case':           'Reopen Old Case',
   '/document-management':       'Document Management',
@@ -202,7 +200,7 @@ export default function Sidebar({ onClose }: SidebarProps) {
       chargeCacheRef.current[href] = fallback;
       return fallback;
     } catch (e) {
-      console.warn('[Sidebar] pricing fetch threw:', e);
+      
       chargeCacheRef.current[href] = fallback;
       return fallback;
     }
@@ -237,7 +235,7 @@ export default function Sidebar({ onClose }: SidebarProps) {
       const label = SERVICE_LABELS[href] || href.replace('/', '').replace(/-/g, ' ');
       setWarning({ open: true, service: label, required });
     } catch (err) {
-      console.warn('[Sidebar] nav check failed:', err);
+      
       onClose?.();
       router.push(href);
     }
@@ -375,14 +373,6 @@ export default function Sidebar({ onClose }: SidebarProps) {
             >
               <span>📂</span>
               {!collapsed && <span className="font-bold">DOC. MANAGEMENT</span>}
-            </Link>
-          </div>
-
-          {/* VALUATION */}
-          <div>
-            <Link href="/valuation-assessment" onClick={(e) => handleNav(e, '/valuation-assessment')} className="w-full text-left px-4 py-2 hover:bg-blue-800 flex items-center gap-2 transition-colors rounded">
-              <span>🤖</span>
-              {!collapsed && <span className="font-bold">VALUATION ASSESSMENT</span>}
             </Link>
           </div>
 

@@ -77,7 +77,7 @@ export default function AdminPartnerManagementPage() {
       .select(`*, profiles:user_id (full_name, email, mobile, city, state, wallet_balance, role)`);
 
     if (error) {
-      console.error('Error fetching partners:', error.message);
+      
     } else {
       setPartners(data || []);
     }

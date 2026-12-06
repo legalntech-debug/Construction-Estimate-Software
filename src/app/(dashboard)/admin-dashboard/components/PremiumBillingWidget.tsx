@@ -63,7 +63,7 @@ export default function PremiumBillingWidget() {
         setPremiumUsers([]);
       }
     } catch (err) {
-      console.error('Error fetching premium billing data:', err);
+      
     } finally {
       setLoading(false);
     }
@@ -83,7 +83,7 @@ export default function PremiumBillingWidget() {
       if (txError) throw txError;
       setUserCasesList(txData || []);
     } catch (err) {
-      console.error('Error fetching user transactions/cases:', err);
+      
       setUserCasesList([]);
     } finally {
       setLoadingTx(false);

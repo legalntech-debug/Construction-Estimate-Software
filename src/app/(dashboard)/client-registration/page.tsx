@@ -35,7 +35,7 @@ function ClientRegistrationContent() {
         .maybeSingle();
 
       if (error) {
-        console.error("Error fetching client:", error);
+        
         return;
       }
 
@@ -94,7 +94,7 @@ function ClientRegistrationContent() {
         .or(`mobile_no.eq.${mobileNo},email_id.eq.${emailId}`);
 
       if (checkError) {
-        console.error("Error checking duplicate:", checkError);
+        
       } else if (existingClients && existingClients.length > 0) {
         const matchedClient = existingClients[0];
         const confirmSave = window.confirm(
@@ -108,7 +108,7 @@ function ClientRegistrationContent() {
 
     // 4. Update Logic
     if (clientIdParam) {
-      console.log("Updating client with ID:", clientIdParam);
+      
 
       const { error } = await supabase
         .from('clients')

@@ -211,7 +211,7 @@ export default function MISPage() {
               extractedBuyerName = snapshot.buyers[0]?.name;
             }
           } catch (e) {
-            console.error('Error parsing form_snapshot for buyer name', e);
+            
           }
         }
 
@@ -319,7 +319,7 @@ export default function MISPage() {
           }));
         } catch {}
       } catch (err) {
-        console.error(err);
+        
       } finally {
         if (alive) {
           setLoading(false);
@@ -552,7 +552,7 @@ export default function MISPage() {
           .from(targetRecord.twin.table)
           .delete()
           .eq('id', targetRecord.twin.id);
-        if (twinError) console.error('Twin record delete failed:', twinError);
+        if (twinError) {}
       }
 
       setRecords(prev => prev.filter(r => r.uid !== recordToDelete));

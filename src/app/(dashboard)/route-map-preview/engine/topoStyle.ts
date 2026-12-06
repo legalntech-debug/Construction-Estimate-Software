@@ -118,7 +118,7 @@ const readBaseResources = async (): Promise<BaseResources> => {
     const bold = stacks.find((f) => f.some((x) => /bold/i.test(x))) || regular;
     return { glyphs: json.glyphs || FALLBACK_GLYPHS, source, fonts: { regular, bold } };
   } catch (e) {
-    console.warn("OpenFreeMap style could not be read, using defaults:", e);
+    
     return { glyphs: FALLBACK_GLYPHS, source: FALLBACK_SOURCE, fonts: FALLBACK_FONTS };
   } finally {
     clearTimeout(timer);

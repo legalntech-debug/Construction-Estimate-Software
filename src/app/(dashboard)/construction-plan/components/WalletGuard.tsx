@@ -162,14 +162,7 @@ export default function WalletGuard({
         setServiceCharge(charge);
         setChargeSource(source);
 
-        console.log('[WalletGuard] charge resolved:', {
-          caseType,
-          serviceLabel,
-          stateName,
-          charge,
-          source,
-          wallet,
-        });
+        
 
         // ═══════════════════════════════════════════════════════════
         // 4️⃣ Decision
@@ -183,7 +176,7 @@ export default function WalletGuard({
         setBlocked(true);
         setChecking(false);
       } catch (err) {
-        console.warn('[WalletGuard] check failed:', err);
+        
         // Fail-open: error par allow karo (user stuck na ho)
         if (alive) setChecking(false);
       }

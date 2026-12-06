@@ -40,7 +40,7 @@ const replaceCanvases = (source: HTMLElement, copy: HTMLElement) => {
       img.setAttribute("style", canvas.getAttribute("style") || "");
       canvas.replaceWith(img);
     } catch (e) {
-      console.warn("A map canvas could not be copied for printing:", e);
+      
     }
   });
 };

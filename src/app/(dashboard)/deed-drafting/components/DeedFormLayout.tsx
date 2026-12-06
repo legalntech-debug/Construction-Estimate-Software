@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabase";
 import { getItemRate } from "@/lib/pricing";
 import PaymentMethodModal from "@/components/PaymentMethodModal";
 import { walletPaymentResponse } from "@/lib/walletPay";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
 // ✅ NEW: State-wise DB pricing
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
 
@@ -205,7 +206,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [DB PRICING] ${targetState} × drafting = ₹${display.price}`);
+          
         } else {
           // ✅ Fallback: hardcoded pricing.ts
           const fallbackPrice = getItemRate(targetState, "drafting");
@@ -217,10 +218,10 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             savings: 0,
             isFromDB: false,
           });
-          console.log(`⚠️ [FALLBACK PRICING] ${targetState} × drafting = ₹${fallbackPrice}`);
+          
         }
       } catch (err) {
-        console.error("[PRICING FETCH ERROR]", err);
+        
         if (!alive) return;
         const fallbackPrice = getItemRate(targetState, "drafting");
         setPricingDisplay({
@@ -278,7 +279,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
 
         localStorage.removeItem("deedDraftData");
       } catch (e) {
-        console.error("Error parsing saved deed draft data:", e);
+        
       }
     }
   }, [userRole, roleLoaded]);
@@ -296,12 +297,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         if (backupAge < 10 * 60 * 1000) {
           const { __backupTime, ...cleanData } = parsed;
           setFormData((prev) => ({ ...prev, ...cleanData }));
-          console.log("✅ Form data restored from backup after payment cancel");
+          
         }
         
         localStorage.removeItem("deedDraftFormBackup");
       } catch (e) {
-        console.error("Error restoring form backup:", e);
+        
       }
     }
   }, []);
@@ -331,7 +332,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           }
         }
       } catch (err) {
-        console.error("Error fetching user profile:", err);
+        
       } finally {
         setRoleLoaded(true);
       }
@@ -484,12 +485,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
               pdf.restoreGraphicsState();
             }
           } catch (wmErr) {
-            console.warn("Watermark skip:", wmErr);
+            
           }
         })
         .save();
     } catch (err) {
-      console.error("PDF download failed, falling back to print dialog:", err);
+      
       alert("Direct PDF download me dikkat aayi. Print window khol rahe hain — wahan 'Save as PDF' select karein.");
       handleDownloadPdf();
     } finally {
@@ -610,7 +611,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         return Number(data);
       }
     } catch (e) {
-      console.error("Error fetching sequence from DB, fallback to timestamp:", e);
+      
     }
     return Math.floor(Math.random() * 900) + 100;
   };
@@ -647,12 +648,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       const { ref_no, user_id, case_type, status, payment_status, platform_payment_status,
         razorpay_order_id, razorpay_payment_id, ...updatable } = row;
       const { error } = await supabase.from(table).update(updatable).eq("ref_no", refNo);
-      if (error) console.error(`❌ ${table} update failed for ${refNo}:`, error);
+      if (error) {}
       return !error;
     }
 
     const { error } = await supabase.from(table).insert([row]);
-    if (error) console.error(`❌ ${table} insert failed for ${refNo}:`, error);
+    if (error) {}
     return !error;
   };
 
@@ -671,7 +672,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       .maybeSingle();
 
     if (error) {
-      console.error("Error fetching dynamic fee:", error);
+      
       return 0;
     }
 
@@ -714,17 +715,17 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         const display = getDisplayPricing(row);
         if (display.isFromDB && display.price > 0) {
           gatewayFeeAmount = display.price;
-          console.log(`💰 [DB PRICING] ${targetState} × drafting = ₹${gatewayFeeAmount}`);
+          
         } else {
           gatewayFeeAmount = getItemRate(targetState, "drafting");
-          console.log(`⚠️ [FALLBACK PRICING] ${targetState} × drafting = ₹${gatewayFeeAmount}`);
+          
         }
       } catch (err) {
-        console.error("[PRICING FETCH ERROR]", err);
+        
         gatewayFeeAmount = getItemRate(targetState, "drafting");
       }
 
-      console.log(`🎯 State: ${targetState} | Gateway Fee: ₹${gatewayFeeAmount}`);
+      
 
       const { data: { user } } = await supabase.auth.getUser();
 
@@ -836,15 +837,15 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 representative: formData.representativeName || "Self",
                 case_type: 'DEED_DRAFT',
                 fee_standard: userServiceFeeAmount,
-                status: 'PENDING',
+                status: await resolveKeepStatus(matchedRecord.ref_no, 'PENDING'),
                 property_address: formData.propertyAddress,
                 plot_area: parsedPlotArea,
                 property_type: formData.propertyType || 'HOUSE',
               });
 
-              console.log(`✅ Updated record for ref ${matchedRecord.ref_no}`);
+              
             } catch (err) {
-              console.error("❌ Failed to update existing record:", err);
+              
             }
 
             applyRefNo(matchedRecord.ref_no);
@@ -909,7 +910,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 representative: formData.representativeName || "Self",
                 case_type: 'DEED_DRAFT',
                 fee_standard: userServiceFeeAmount,
-                status: 'PENDING',
+                status: await resolveKeepStatus(adminRefNo, 'PENDING'),
                 property_address: formData.propertyAddress,
                 plot_area: parsedPlotArea,
                 property_type: formData.propertyType || 'HOUSE',
@@ -917,7 +918,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             );
           }
         } catch (dbErr) {
-          console.error("Database error during admin draft save:", dbErr);
+          
         }
 
         finishGenerating();
@@ -931,7 +932,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       setShowPayModal(true);
       return;
     } catch (err) {
-      console.error("Draft generation error:", err);
+      
       alert("Error processing payment or generating draft.");
       finishGenerating();
     }
@@ -1060,9 +1061,9 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           "deedDraftFormBackup",
           JSON.stringify({ ...formData, __backupTime: Date.now() })
         );
-        console.log("💾 Form backup saved before Razorpay");
+        
       } catch (e) {
-        console.error("Failed to backup form data:", e);
+        
       }
 
       const options: any = {
@@ -1076,7 +1077,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           try {
             await finalizeDeedPayment(response, ctx, false);
           } catch (dbErr) {
-            console.error("Database error during draft save:", dbErr);
+            
             alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
           }
           abort();
@@ -1084,7 +1085,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
 
         modal: {
           ondismiss: function () {
-            console.log("❌ Payment cancelled by user");
+            
             abort();
             alert("❌ Payment cancel kar diya gaya.\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.");
           }
@@ -1104,12 +1105,12 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       paymentObject.open();
 
       paymentObject.on('payment.failed', function (response: any) {
-        console.error("❌ Payment failed:", response.error);
+        
         abort();
         alert(`❌ Payment failed: ${response.error.description || 'Unknown error'}\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.`);
       });
     } catch (err) {
-      console.error("Draft generation error:", err);
+      
       alert("Error processing payment or generating draft.");
       abort();
     }

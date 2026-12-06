@@ -26,7 +26,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         if (error) {
           // Ab yeh sirf actual DB/network errors ke liye chalega,
           // "no rows found" ke liye nahi.
-          console.error("Error fetching profile details:", error.message);
+          
           setCurrentUser(null);
         } else if (profile) {
           setCurrentUser(profile);
@@ -37,7 +37,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           setCurrentUser(null);
         }
       } catch (err) {
-        console.error("Unexpected error:", err);
+        
         setCurrentUser(null);
       } finally {
         setLoading(false);

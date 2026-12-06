@@ -543,7 +543,7 @@ function applyDoorRelocations(rooms: FloorRoom[], placement: StairPlacement | nu
       }
     }
   }
-  console.log('[STAIR] doors relocated', placement.relocations);
+  
 }
 
 function chooseStaircaseCorner(
@@ -686,10 +686,9 @@ function chooseStaircaseCorner(
   cands.sort((a, b) => a.score - b.score);
   const best = cands[0]?.placement ?? null;
   if (best) {
-    if (STAIR_DEBUG) console.log(best.usable ? '[CHOOSE STAIR] ✅' : '[CHOOSE STAIR] ⚠️ NO CLEAN SPOT', best);
+    if (STAIR_DEBUG) {}
     if (!best.usable && STAIR_DEBUG) {
-      console.log('[CHOOSE STAIR] all candidates', { living: L, stair: { w: sW, h: sH }, rotated },
-        cands.map(c => ({ corner: c.placement.corner, entry: c.placement.entryFace, weight: Math.round(c.weight), why: c.placement.violations })));
+      
     }
   }
   return best;
@@ -817,7 +816,7 @@ export function programFromInput(
   // ✅ Area rule (gross-equivalent, 4\" wall ke baad bhi 15x40 = 600): <=600 | 600-1000 | 1000-1500
   const ruleAreaProg = (W > 0 && L > 0) ? Math.round((W + 0.67) * (L + 0.67)) : area;
 
-  console.log(`[PROGRAM FROM INPUT] START floor=${ground ? 'GROUND' : 'UPPER'}, layoutW=${W}, layoutH=${L}, area=${area}, hasExplicit=${hasExplicit}, auto=${auto}`);
+  
 
   if (!hasExplicit && auto) {
     if (ground) {
@@ -884,11 +883,7 @@ export function programFromInput(
     for (const [key, count] of preset) add(String(key), n(count, 1));
   }
 
-  console.log('[PROGRAM FROM INPUT] DONE', {
-    explicitKeys: explicit.map(s => s.key),
-    hasExplicit, auto, ground, W, L, area,
-    finalProgram: result,
-  });
+  
 
   return result;
 }
@@ -933,7 +928,7 @@ function selectBestStairType(
     `riser ${fit.spec.actualRiserInches}" x ${fit.spec.riserCount}, tread ${fit.spec.treadInches}" ` +
     `| side ${fit.sidePassageFt}ft end ${fit.endPassageFt}ft | ${fit.notes.join(' ')}`;
 
-  console.log('[AUTO STAIR SELECT] ✅', { type: fit.staircaseType, extension: fit.extension, reason });
+  
 
   return {
     stairType: fit.staircaseType,
@@ -1061,12 +1056,7 @@ function buildEmbeddedStairMetadata(args: {
     stairDrawing: getStairDrawingHints(/^UPPER/.test(source) ? 'UPPER' : 'GROUND'),
   };
 
-  console.log('[EMBEDDED STAIR METADATA CREATED]', {
-    source, corner: placement.corner,
-    flightDirection: placement.flightDirection,
-    entryFace: placement.entryFace, exitFace: placement.exitFace,
-    usable: placement.usable, w: sW, h: sH, stairType,
-  });
+  
 
   return metadata;
 }
@@ -1111,7 +1101,7 @@ function preserveDoorsAfterWetCore(originalRooms: FloorRoom[]): FloorRoom[] {
     }
   }
 
-  console.log(`[PRESERVE DOORS] ✅ Re-attached: ${reattachedDoors} rooms (doors), ${reattachedWindows} rooms (windows)`);
+  
   return finalRooms;
 }
 
@@ -1141,7 +1131,7 @@ function clipSubRoomsToParents(rooms: FloorRoom[]): FloorRoom[] {
       }
     }
     if (w !== sub.w || h !== sub.h || x !== sub.x || y !== sub.y) {
-      console.warn(`[SANITIZE] ${sub.name} trimmed — other room se overlap tha`);
+      
       sub.x = Number(x.toFixed(3)); sub.y = Number(y.toFixed(3));
       sub.w = Number(Math.max(0.1, w).toFixed(3)); sub.h = Number(Math.max(0.1, h).toFixed(3));
       sub.areaPerRoom = Number((sub.w * sub.h).toFixed(2));
@@ -1177,18 +1167,15 @@ function buildUniversalGroundFloor(
   rooms: FloorRoom[],
   specs: RoomSpec[] = [],
 ): FloorRoom[] | null {
-  console.log('[BUILD UNIVERSAL GROUND FLOOR] START', {
-    W, H, hasParking, hasLiving, hasKitchen, hasKD, hasCommon, hasAttached,
-    bedrooms, stairEmbeddedInLiving, stairType: stairSpec.staircaseType,
-  });
+  
 
   if (!hasParking || !hasLiving) {
-    console.log('[BUILD UNIVERSAL GROUND FLOOR] ABORT → no parking or living');
+    
     return null;
   }
 
   const sizes = getStandardRoomSizes(W, H);
-  console.log('[STANDARD ROOM SIZES]', sizes);
+  
 
   // ✅ Area rule: > 600 sq.ft (gross) => master bedroom + BADA attached toilet
   const ruleArea = Math.round((W + 0.67) * (H + 0.67));
@@ -1266,7 +1253,7 @@ function buildUniversalGroundFloor(
       const maxByBed = H - sizes.parking.h - ctH - MIN_BED_DEPTH;
       const grown = Math.min(balancedLivingH, maxByBed, 22);
       if (grown > livingH + 0.25) {
-        console.log('[LIVING BALANCE] living badhayi (upper floor stair centre ke paas)', { from: livingH, to: grown, targetLivingY });
+        
         livingH = Number(grown.toFixed(2));
       }
     }
@@ -1288,7 +1275,7 @@ function buildUniversalGroundFloor(
         livingH = Number((Math.round((livingH + livingAdd) * 4) / 4).toFixed(2));
         drawH = Number((Math.round((E - livingAdd) * 4) / 4).toFixed(2));
       }
-      console.log('[HUGE GROUND] extra depth', { rearH0, E, livingH, drawH });
+      
     }
   }
   if (noBedroom) livingH = Number((H - sizes.parking.h - ctH).toFixed(2));
@@ -1324,7 +1311,7 @@ function buildUniversalGroundFloor(
             const maxLiving = H - sizes.parking.h - 11;
             if (needLiving > newLiving + 0.01 && maxLiving >= newLiving) {
               const grown = Number((Math.round(Math.min(needLiving, maxLiving) * 4) / 4).toFixed(2));
-              console.log('[CT FRONT ROW] living stair+door band ke liye badhayi', { from: newLiving, to: grown, crossFt });
+              
               newLiving = grown;
             }
           }
@@ -1333,7 +1320,7 @@ function buildUniversalGroundFloor(
         if (ok) {
           collapse = true; ctFrontW = ctw; drawH = 0;
           (sizes.parking as any).w = pkW;
-          console.log('[CT FRONT ROW] service row hata ke common toilet kitchen row ke right end par', { W, H, ratio: Number(ratio.toFixed(2)), parkingW: pkW, ctFrontW, livingFrom: livingH, livingTo: newLiving });
+          
           livingH = newLiving;
         }
       }
@@ -1553,7 +1540,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
       //    Plumbing stack ab dono toilets ki shared wall me (back-to-back), alag open duct slot nahi.
       stackedAtt = { w: stackW, h: Number((attH + (explicitDuct ? 0 : STACK_DUCT_H)).toFixed(3)), ductY, y: ductY - attH, dressH, full: !dressOk, explicitDuct };
     } else {
-      console.warn('[STACKED WET] fit nahi hua -> purana attached-toilet logic', { freeW, rearH, avail });
+      
     }
   }
   const stripWCand = isBigGround ? Math.min(6.5, Math.max(sizes.attachedToilet.w, W * 0.36)) : sizes.attachedToilet.w;
@@ -1581,7 +1568,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
   if (hasCommon) bedDoorOffset = Math.max(bedDoorOffset, passageStartX + 0.3);
   bedDoorOffset = Math.max(0.3, Math.min(bedDoorOffset, bedW - bedDoorW - 0.3));
   if (narrowToilet?.toilet && !narrowToilet.furnitureOk) {
-    console.warn('[ATTACHED TOILET] ground bedroom me bathroom ke baad furniture ka rectangle nahi bacha', narrowToilet.freeRect);
+    
   }
 
   const skipBedroom = noBedroom && rearH < 1.5;
@@ -1682,7 +1669,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
         windows: [t.window],
       });
     } else {
-      console.warn('[ATTACHED TOILET] Narrow bedroom me jagah nahi mili (door wall par strip < 4 ft).');
+      
     }
   }
 
@@ -1843,11 +1830,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
 
       if (bestU) {
         best = (bestU as any).pick as Pick; usedTier = (bestU as any).label;
-        console.log('[STAIR ARCHITECT] chosen', {
-          shape: best.rotated ? 'C (run along width, entry LEFT/RIGHT)' : 'U (entry TOP/BOTTOM)',
-          type: best.fit?.staircaseType, rect: `${best.sW.toFixed(1)}x${best.sH.toFixed(1)}`, corner: best.placement.corner,
-          entry: best.placement.entryFace, utility: Number((bestU as any).u.toFixed(1)), tier: usedTier,
-        });
+        
       }
       if (best) {
         // ✅ EXACT-FIT: spec ke treads vs rect ka mismatch ("SHORT n TREAD") yahin khatam.
@@ -1880,11 +1863,11 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
               else best = { ...b0, fit: { ...b0.fit, spec: sr.spec } };
             }
           } else {
-            console.warn('[STAIR DRAW] exact fit nahi mila', solved.plan.notes);
+            
             best = { ...b0, fit: { ...b0.fit, spec: solved.spec } };
           }
           const dp = (best as Pick).fit.spec.drawPlan;
-          console.log('[STAIR DRAW PLAN]', dp && { used: [dp.usedCrossFt, dp.usedRunFt], short: dp.shortTreads, moved: dp.movedToMiddle, treads: [dp.flight1.treads, dp.flight2.treads, dp.middle.treads], notes: dp.notes });
+          
         }
         // ✅ FINAL GUARD: exact-fit ke baad bhi stair unusable (passage block / entry band / wall-to-wall) ho to narrow fallback
         {
@@ -1892,18 +1875,12 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
           if (cur && !cur.placement.usable) {
             const fb = narrowPlotFallback();
             if (fb) { best = fb; usedTier = 'NARROW_FALLBACK'; }
-            else console.warn('[STAIR] usable placement nahi mila:', cur.placement.usabilityReason);   // v19: variant-selector kai variants try karta hai; final unusable ho to warnings[] me aata hai (console.error overlay nahi)
+            else {}   // v19: variant-selector kai variants try karta hai; final unusable ho to warnings[] me aata hai (console.error overlay nahi)
           }
         }
         const { fit, placement, sW, sH } = best as Pick;
         applyDoorRelocations(rooms, placement);
-        console.log('[STAIR FIT]', {
-          type: fit.staircaseType, extension: fit.extension,
-          required: { w: fit.spec.requiredWidthFt, h: fit.spec.requiredLengthFt },
-          zone: { w: lw, h: lh }, corner: placement.corner, entry: placement.entryFace,
-          riser: `${fit.spec.riserCount} @ ${fit.spec.actualRiserInches}`, tread: fit.spec.treadInches,
-          usable: placement.usable, reason: placement.usabilityReason,
-        });
+        
         const meta = buildEmbeddedStairMetadata({
           placement, sW, sH, stairType: fit.staircaseType, stairSpec: fit.spec, source: 'GROUND_FLOOR_LIVING',
         });
@@ -1916,7 +1893,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
         meta.rotated = !!(best as Pick).rotated;
         (living as any).embeddedStair = meta;
       } else {
-        console.warn('[STAIR VARIANT SKIPPED] Koi stair type living me fit nahi hua', { lw, lh, floorH });
+        
       }
     }
   }
@@ -1959,13 +1936,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
     }
   }
 
-  console.log('[BUILD UNIVERSAL GROUND FLOOR] COMPLETE', {
-    roomCount: rooms.length,
-    rooms: rooms.map(r => ({
-      name: r.name, x: r.x, y: r.y, w: r.w, h: r.h,
-      hasStair: !!(r as any).embeddedStair,
-    })),
-  });
+  
 
   return finalizeRooms(rooms);
 }
@@ -2330,7 +2301,7 @@ function fixBlockedBedroomDoors(rooms: FloorRoom[]): FloorRoom[] {
     // (2) merge with sibling bedroom (same row)
     const sib: any = (rooms as any[]).find((r: any) => r !== B && isBed(r) && Math.abs(r.y - B.y) < 0.06 && Math.abs(r.h - B.h) < 0.06 &&
       (Math.abs(r.x + r.w - B.x) < 0.06 || Math.abs(B.x + B.w - r.x) < 0.06) && !blockedDoor(r));
-    if (!sib) { console.warn('[BED DOOR] stair ke samne door khisak nahi saka, merge partner nahi mila', B.name); continue; }
+    if (!sib) {  continue; }
     const newX = Math.min(sib.x, B.x), newW = sib.w + B.w;
     for (const q of (sib.doors || [])) if (q.wall === 'TOP' || q.wall === 'BOTTOM') q.offsetFeet = Number(((q.offsetFeet || 0) + (sib.x - newX)).toFixed(2));
     sib.doors = (sib.doors || []).filter((q: any) => q.wall === 'TOP' || q.wall === 'BOTTOM');
@@ -2343,7 +2314,7 @@ function fixBlockedBedroomDoors(rooms: FloorRoom[]): FloorRoom[] {
     for (const r of (rooms as any[])) if (r !== B && !gone.has(r) && r.doors) r.doors = r.doors.filter((q: any) => !sid.has(q.sharedOpeningId || q.id) || (q.sharedOpeningId || q.id) === undefined);
     const arr = rooms as any[];
     for (let i = arr.length - 1; i >= 0; i--) if (gone.has(arr[i])) arr.splice(i, 1);
-    console.warn('[BED DOOR] stair ke samne darwaze ki jagah nahi thi -> do bedroom ek bade bedroom me merge', B.name);
+    
   }
   return rooms;
 }
@@ -2369,11 +2340,11 @@ function fixDoorsIntoBedrooms(rooms: FloorRoom[]): FloorRoom[] {
       if (!nb) continue;                                           // darwaza bedroom me nahi khul raha
       const touches = Math.abs((d.wall === 'TOP' ? L.y + L.h : L.y) - wallY) < 0.15;
       const lo = Math.max(B.x, L.x) + clr, hi = Math.min(B.x + B.w, L.x + L.w) - clr - dw;
-      if (!touches || hi < lo - 1e-6) { console.warn('[BED DOOR] darwaza doosre bedroom me khul raha, living wall par jagah nahi', B.name); continue; }
+      if (!touches || hi < lo - 1e-6) {  continue; }
       const stairHit = (x: number) => x < sx + e.w + 0.3 && x + dw > sx - 0.3 && (d.wall === 'TOP' ? sy + e.h >= L.y + L.h - 3.6 : sy <= L.y + 3.6);
       let best = NaN, bd = Infinity;
       for (let x = lo; x <= hi + 1e-6; x += 0.25) if (!stairHit(x) && Math.abs(x - ax) < bd) { bd = Math.abs(x - ax); best = x; }
-      if (!Number.isFinite(best)) { console.warn('[BED DOOR] darwaza khisakne ki jagah nahi (stair)', B.name); continue; }
+      if (!Number.isFinite(best)) {  continue; }
       const sid = d.sharedOpeningId || d.id;
       d.offsetFeet = Number((best - B.x).toFixed(2));
       for (const r of all) if (r !== B) for (const q of (r.doors || [])) if (q !== d && (q.sharedOpeningId || q.id) === sid) q.offsetFeet = Number((best - r.x).toFixed(2));
@@ -3128,11 +3099,11 @@ export function buildResidentialLayout(
     for (const cap of [Infinity, 3, 2]) {
       SPLIT_BED_CAP = cap;
       let res: FloorRoom[] | null = null;
-      try { res = buildResidentialLayoutOnce(...(a as Parameters<typeof buildResidentialLayoutCore>)); } catch (e) { console.warn('[UPPER FIT] candidate failed', n, e); }
+      try { res = buildResidentialLayoutOnce(...(a as Parameters<typeof buildResidentialLayoutCore>)); } catch (e) {  }
       finally { SPLIT_BED_CAP = Infinity; }
       if (!res) continue;
       const bad = upperViolations(res, args[8]), nb = countBeds(res);
-      console.log('[UPPER FIT] requested', n, 'cap', cap, 'actual bedrooms', nb, 'violations', bad);
+      
       if (bad < bestBad || (bad === bestBad && nb > bestN)) { best = res; bestBad = bad; bestN = nb; }
       if (bad === 0) { done = true; break; }
     }
@@ -3144,7 +3115,7 @@ export function buildResidentialLayout(
     let ai = -1; program.forEach((k, i) => { if (ATTACHED_KEYS.includes(k)) ai = i; });
     if (ai >= 0) program = program.filter((_, i) => i !== ai);
   }
-  if (bestN && bestN < nReq) console.log('[UPPER FIT] jagah kam: bedrooms', nReq, '->', bestN, 'violations', bestBad);
+  if (bestN && bestN < nReq) {}
   return labelSmallLiving(optimizeBedroomWetBlocks(growSmallAttachedToilets(best || buildResidentialLayoutOnce(...args)), args[2], args[3], false), false);
 }
 
@@ -3156,17 +3127,17 @@ function buildResidentialLayoutOnce(
   try {
     res = splitOversizedBedrooms(out, args[2], args[3], !!args[10], !!args[4]);
   } catch (e) {
-    console.warn('[SPLIT BEDROOMS] skipped', e);
+    
   }
-  try { res = openStairEntryWall(res); } catch (e) { console.warn('[STAIR ENTRY OPEN] skipped', e); }
-  try { res = reclaimUpperLounge(res); } catch (e) { console.warn('[UPPER LOUNGE] skipped', e); }
-  try { res = extendStairSideBedrooms(res); } catch (e) { console.warn('[STAIR SIDE EXT] skipped', e); }
-  try { res = fixBlockedBedroomDoors(res); } catch (e) { console.warn('[BED DOOR FIX] skipped', e); }
-  try { res = fixDoorsIntoBedrooms(res); } catch (e) { console.warn('[BED DOOR INTO BED] skipped', e); }
-  try { res = alignUpperWetStack(res, args[4] ? null : GROUND_WET_STACK); } catch (e) { console.warn('[WET STACK] skipped', e); }
-  try { res = addDressingToBigBedrooms(res); } catch (e) { console.warn('[DRESSING] skipped', e); }
-  try { res = applyWetZoneRule(res, !!args[4]); } catch (e) { console.warn('[WET ZONE] skipped', e); }
-  try { res = balanceBedroomCarpet(res, !!args[4]); } catch (e) { console.warn('[CARPET BALANCE] skipped', e); }
+  try { res = openStairEntryWall(res); } catch (e) {  }
+  try { res = reclaimUpperLounge(res); } catch (e) {  }
+  try { res = extendStairSideBedrooms(res); } catch (e) {  }
+  try { res = fixBlockedBedroomDoors(res); } catch (e) {  }
+  try { res = fixDoorsIntoBedrooms(res); } catch (e) {  }
+  try { res = alignUpperWetStack(res, args[4] ? null : GROUND_WET_STACK); } catch (e) {  }
+  try { res = addDressingToBigBedrooms(res); } catch (e) {  }
+  try { res = applyWetZoneRule(res, !!args[4]); } catch (e) {  }
+  try { res = balanceBedroomCarpet(res, !!args[4]); } catch (e) {  }
   return res;
 }
 
@@ -3196,7 +3167,7 @@ function buildResidentialLayoutCore(
 
     const rule = PRACTICAL_ROOM_RULES[key] || { minWidth: 3, minDepth: 3 };
     if (finalW <= 0.5 || finalH <= 0.5) {
-      console.warn(`[ADD ROOM] ${key} REJECTED → too small`, { finalW, finalH });
+      
       return;
     }
 
@@ -3266,11 +3237,7 @@ function buildResidentialLayoutCore(
   const hasLivingStairCombo = specs.some(s => s.key === 'STAIRCASE' && s.embedIn === 'LIVING ROOM');
   const stairEmbeddedInLiving = hasLiving && (hasLivingStairCombo || hasStair);
 
-  console.log('[BUILD RESIDENTIAL LAYOUT] FLAGS', {
-    hasParking, hasLiving, hasKitchen, hasKD, hasStair,
-    hasCommon, hasAttached, needsPassage,
-    hasLivingStairCombo, stairEmbeddedInLiving, isTower, bedrooms,
-  });
+  
 
   const stairSpecFromInput = specs.find(s => s.key === 'STAIRCASE');
   const inputStairPosition = (stairSpecFromInput as any)?.position || 'TOP-RIGHT';
@@ -3333,7 +3300,7 @@ function buildResidentialLayoutCore(
   // BRANCH 1: NARROW PLOT MASTER STRATEGY (Fallback)
   // ==========================================================
   if (ground && hasParking && W <= 24 && H >= 34) {
-    console.log('[BUILD RESIDENTIAL LAYOUT] → BRANCH 1 (NARROW GROUND)');
+    
     const sizes = getStandardRoomSizes(W, H);
     const parkingW = sizes.parking.w;
     const parkingH = sizes.parking.h;
@@ -3393,11 +3360,7 @@ function buildResidentialLayoutCore(
           h: Math.min(stairSpec.requiredLengthFt || 9.5, availableStairH),
         };
 
-        console.log('[BRANCH 1 STAIR SIZE]', {
-          required: { w: stairSpec.requiredWidthFt, h: stairSpec.requiredLengthFt },
-          available: { w: availableStairW, h: availableStairH },
-          final: sDim,
-        });
+        
 
         const existingDoors: any[] = [];
         for (const r of rooms) {
@@ -3493,7 +3456,7 @@ function buildResidentialLayoutCore(
   // BRANCH 2: PRIMARY ZONING (fallback)
   // ==========================================================
   if (ground && hasLiving && hasStair && hasParking && W >= 13.0 && H >= 34.0) {
-    console.log('[BUILD RESIDENTIAL LAYOUT] → BRANCH 2 (PRIMARY ZONING)');
+    
     const sizes = getStandardRoomSizes(W, H);
     const parkingMinimum = selectParkingCandidate(W, H, sizes.parking.h, parkingMode);
     const carLike = parkingMode === 'CAR' || parkingMode === 'CAR_BIKE_PEDESTRIAN';
@@ -3568,7 +3531,7 @@ function buildResidentialLayoutCore(
   // BRANCH 3: UPPER-FLOOR — BUNGALOW LAYOUT
   // ==========================================================
    if (!hasParking && (hasStair || stairEmbeddedInLiving) && bedrooms.length >= 1 && W >= 6 && H >= 15) {
-    console.log('[BUILD RESIDENTIAL LAYOUT] → BRANCH 3 (UPPER BUNGALOW)');
+    
     let groundLivingY: number | null = null;
     if (groundStairPosition && groundStairRelativeOffset) {
       groundLivingY = (groundStairPosition.y || 0) - (groundStairRelativeOffset.dy || 0);
@@ -3727,7 +3690,7 @@ function buildResidentialLayoutCore(
             if (!(chkB.toilet && chkB.furnitureOk)) { okB = false; break; }
           }
         }
-        console.log('[UPPER BOTH-FLUSH]', { minEntry, okB, corridorW, corridorSide, frontH: Zb.frontH, rearH: Zb.rearH });
+        
         if (okB && accept(Zb)) { Zc = Zb; flushOn = true; bothOn = true; }
       }
 
@@ -3753,7 +3716,7 @@ function buildResidentialLayoutCore(
             );
             ok = !!chk.toilet && chk.furnitureOk;
           }
-          console.log('[UPPER FLUSH]', { minEntry, ok, flushIsFront, corridorW, corridorSide, fh });
+          
           if (ok && accept(Zf)) { Zc = Zf; flushOn = true; }
         }
       }
@@ -3801,18 +3764,18 @@ function buildResidentialLayoutCore(
       } as ZoneSol;
       useFlush = false; bothFlush = false; compactUpper = true;
       accessTier = 'COMPACT_LANDING_3_5FT';
-      console.log('[UPPER COMPACT] 1 bedroom + lounge layout', { W, H, stairY: syC, frontH: Z.frontH, rearH: Z.rearH });
+      
     }
     const entryClearFt = Number(entryDepthOf(Z).toFixed(2));
     const stairAccessWarning = entryClearFt < STAIR_CLEAR_DEPTH_FT - 0.01;
     if (stairAccessWarning) {
-      console.error('[UPPER STAIR ACCESS ❌] pehli riser ke samne landing nahi bachi — ground stair ki position/size badlo', { W, H, wantedStairY, stairH, arrivalFace, entryClearFt });
+      
     } else {
-      console.log('[UPPER STAIR ACCESS ✅]', { accessTier, entryClearFt, arrivalFace, rotated: stairRotatedUp, useFlush, bothFlush });
+      
     }
     const { topP, botP, minBedDepth, stairY, zoneY0, zoneH, rearY0, frontH, rearH } = Z;
     if (wantedStairY !== null && !Z.exact) {
-      console.warn('[UPPER STAIR] ground wali y exact nahi aa saki, clamp hui', { wantedStairY, minY: Z.minY, maxY: Z.maxY });
+      
     }
     const alignmentRule = groundStairPosition ? 'STAIR_ALIGNED_TO_GROUND' : 'STAIR_CENTERED';
     const flushSpec = (isFrontBed: boolean) =>
@@ -3895,7 +3858,7 @@ function buildResidentialLayoutCore(
         const bed = rooms[rooms.length - 1];
         if (hasAttached && plan?.toilet && bed) {
           const t = plan.toilet;
-          if (!plan.furnitureOk) console.log(`[UPPER] ${key}: bathroom ke baad furniture rectangle chhota (stair-side extension se bedroom ki length badh sakti hai)`, plan.freeRect);
+          if (!plan.furnitureOk) {}
           addRoom('ATTACHED TOILET', t.x, t.y, t.w, t.h, {
             dimensionsFitted: true,
             attachedTo: bed.id, subZoneOf: bed.id,
@@ -3905,7 +3868,7 @@ function buildResidentialLayoutCore(
             doors: [t.door], windows: [t.window],
           });
         } else if (hasAttached) {
-          console.warn(`[UPPER] ${key}: attached toilet ke liye door wali wall par jagah nahi (h=${h}).`);
+          
         }
       } else {
         // W >= 15: side strip toilet, bedroom ka door passage wali wall par
@@ -4052,10 +4015,7 @@ function buildResidentialLayoutCore(
       addLeftoverC('BALCONY', rearY0, rearH, 'TOP', botFlushC);
     }
 
-    console.log('[UPPER FLOOR ZONING]', {
-      W, H, frontH, zoneY0, zoneH, rearY0, rearH, stairY, topP, botP, minBedDepth,
-      covered: Number((frontH + zoneH + rearH).toFixed(2)),
-    });
+    
 
     return finalizeRooms(rooms);
   }
@@ -4064,7 +4024,7 @@ function buildResidentialLayoutCore(
   // BRANCH 4: UPPER-FLOOR NO-PARKING (W >= 17)
   // ==========================================================
     if (!hasParking && hasLiving && hasStair && W >= 6.0 && H >= 35.0) {
-    console.log('[BUILD RESIDENTIAL LAYOUT] → BRANCH 4 (UPPER NO-PARKING)');
+    
     let groundLivingY: number | null = null;
     if (groundStairPosition && groundStairRelativeOffset) {
       groundLivingY = (groundStairPosition.y || 0) - (groundStairRelativeOffset.dy || 0);
@@ -4181,7 +4141,7 @@ function buildResidentialLayoutCore(
     return finalizeRooms(rooms);
   }
 
-  console.warn('[BUILD RESIDENTIAL LAYOUT] ⚠️ NO BRANCH MATCHED');
+  
   return finalizeRooms(rooms);
 }
 
@@ -4272,9 +4232,9 @@ function normalizeRoomKey(k: string): string {
 // 24. MAIN ENTRY
 // ============================================================
 function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): ArchitecturalPlanResult {
-  console.info('%c[ROOMPLANNER] stairfix-v3 loaded', 'color:#0a0;font-weight:bold', request.floorName, request.width, 'x', request.length);
-  console.groupCollapsed('[GENERATE ARCHITECTURAL FLOOR PLAN] START');
-  console.log('REQUEST:', request);
+  
+  
+  
 
   const W = Math.max(1, n(request.width, 20));
   const H = Math.max(1, n(request.length, 40));
@@ -4286,7 +4246,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
   const orientation = getRoadOrientation(request.roadSide || '1 SIDE ROAD (SOUTH)');
   const specs = extractSpecs(request.selectedRooms);
 
-  console.log('[GENERATE] INPUTS', { W, H, floorName, ground, isTower, mode, area, specs });
+  
 
   const program = programFromInput(
     request.selectedRooms, request.bhk || 'AUTO', area,
@@ -4296,7 +4256,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
   LAST_PROGRAM = [...program];
   if (!ground && !isTower && PROGRAM_DEGRADE) applyProgramDegrade(program, specs as any[]);
 
-  console.log('[GENERATE] PROGRAM', program);
+  
 
   if (specs.length === 0 && ground && program.includes('LIVING ROOM') && program.includes('STAIRCASE')) {
     specs.push({ key: 'STAIRCASE', count: 1, areaMode: 'AUTO', embedIn: 'LIVING ROOM' } as any);
@@ -4332,7 +4292,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
       };
     }
     const cached = findCachedGroundStair(W, floorHeightFt);
-    if (cached) console.warn('[GENERATE] groundStairSpec nahi mila — cache se ground stair use hui');
+    if (cached) {}
     return cached || null;
   })();
 
@@ -4344,16 +4304,13 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
       }
     : selectBestStairType(W, H, availableStairWidth, availableStairLength, floorHeightFt);
   if (!ground && !inheritedRec) {
-    console.warn('[GENERATE] ⚠️ Ground stair spec available nahi — is floor ki stair alag calculate hui (size mismatch ho sakta hai).');
+    
   }
 
   let stairType = stairSelection.stairType;
   let staircase = stairSelection.stairSpec;
 
-  console.log('[GENERATE] STAIR TYPE SELECTED', {
-    type: stairType, reason: stairSelection.reason,
-    alternatives: stairSelection.alternatives,
-  });
+  
 
   const parkingMode = (String(request.parkingMode || 'CAR').toUpperCase() as ParkingMode);
   // ✅ Ground stair position: request me valid (plan-local) ho to wahi; warna (missing / global coordinates)
@@ -4362,10 +4319,10 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
   const cachedStairPos = ground ? undefined : findCachedGroundStairPos(W, H);
   const useReqPos = !!reqStairPos && isValidStairPos(reqStairPos, W, H);
   if (!ground && reqStairPos && !useReqPos) {
-    console.warn('[GENERATE] groundStairPosition plan-local range me nahi (global/MOS offset?) -> cache use hoga', reqStairPos);
+    
   }
   if (!ground && !useReqPos && !cachedStairPos) {
-    console.warn('[GENERATE] ⚠️ Ground stair position request me bhi nahi aur cache me bhi nahi — pehle GROUND floor generate karo.');
+    
   }
   const groundStairPosition = ground ? undefined : (useReqPos
     ? { ...reqStairPos, ...(inheritedRec ? { corner: inheritedRec.corner, entryFace: inheritedRec.entryFace, exitFace: inheritedRec.exitFace, flightDirection: inheritedRec.flightDirection } : {}) } as any
@@ -4410,12 +4367,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
     }
   }
 
-  console.log('[GENERATE] ROOMS GENERATED', {
-    count: rooms.length,
-    names: rooms.map(r => r.name),
-    embeddedStairPresent: !!(rooms.find(r => canonical(r.name) === 'LIVING ROOM') as any)?.embeddedStair,
-    staircaseRoomPresent: rooms.some(r => canonical(r.name) === 'STAIRCASE'),
-  });
+  
 
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -4458,15 +4410,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
       if (!embeddedStair.usable) {
         warnings.push(`${floorName}: STAIRCASE in ${room.name} is UNUSABLE → ${embeddedStair.usabilityReason}`);
       }
-      console.log('[STAIR USABILITY]', {
-        room: room.name,
-        corner: embeddedStair.placedAtCorner,
-        flightDirection: embeddedStair.flightDirection,
-        entryFace: embeddedStair.entryFace,
-        exitFace: embeddedStair.exitFace,
-        usable: embeddedStair.usable,
-        reason: embeddedStair.usabilityReason,
-      });
+      
     }
   }
 
@@ -4483,22 +4427,13 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
   score -= furnitureChecks.filter(x => !x.ok).length * 3;
   score = Math.max(0, score);
 
-  console.log('[GENERATE] RESULT', {
-    roomCount: rooms.length,
-    errorCount: errors.length,
-    warningCount: warnings.length,
-    score, errors, warnings,
-  });
-  console.groupEnd();
+  
+  
 
   {
     const lr: any = rooms.find(r => canonical(r.name) === 'LIVING ROOM');
     const es = lr?.embeddedStair;
-    console.info('[ROOMPLANNER] SUMMARY', floorName, {
-      living: lr && { y: lr.y, h: lr.h },
-      stair: es && { type: es.staircaseType, x: es.relX, y: es.relY, w: es.w, h: es.h, entry: es.entryFace, rotated: es.rotated, usable: es.usable, tier: es.fit?.passageTier, reason: es.usabilityReason, short: es.staircaseSpec?.drawPlan?.shortTreads },
-      rooms: rooms.map(r => `${r.name} ${Number(r.w).toFixed(2)}x${Number(r.h).toFixed(2)}@${Number(r.x).toFixed(2)},${Number(r.y).toFixed(2)}`),
-    });
+    
   }
 
   return {
@@ -4791,10 +4726,8 @@ export function generateArchitecturalFloorPlan(request: ArchitecturalPlanRequest
       variants.push({ label: `${rotated ? 'ROTATED' : 'PORTRAIT'}_${type}`, ov: { rotated, type } });
     }
     const quiet = typeof console !== 'undefined';
-    const saved = quiet ? { log: console.log, warn: console.warn, info: console.info, error: console.error, gc: (console as any).groupCollapsed, ge: (console as any).groupEnd } : null;
     let bestScore = -Infinity; let bestOv: StairOverride = null; const table: any[] = [];
     try {
-      if (saved) { console.log = () => {}; console.warn = () => {}; console.info = () => {}; console.error = () => {}; (console as any).groupCollapsed = () => {}; (console as any).groupEnd = () => {}; }
       const hasUpper = request.hasUpperFloor !== false;
       const results: Array<{ v: { label: string; ov: StairOverride }; score: number }> = [];
       const evalVariant = (v: { label: string; ov: StairOverride }) => {
@@ -4829,11 +4762,10 @@ export function generateArchitecturalFloorPlan(request: ArchitecturalPlanRequest
         evalVariant({ label: `${t.v.label}${faceFlip ? '+FLIP' : ''}${cornerX ? '+' + cornerX : ''}`, ov: { ...(t.v.ov || {}), faceFlip, cornerX } });
       }
     } finally {
-      if (saved) { console.log = saved.log; console.warn = saved.warn; console.info = saved.info; console.error = saved.error; (console as any).groupCollapsed = saved.gc; (console as any).groupEnd = saved.ge; }
     }
     chosen = bestOv;
     stairVariantMemo.set(memoKey, chosen);
-    console.log('[STAIR VARIANT SELECTOR]', { W, H, chosen: chosen ? `${chosen.rotated ? 'ROTATED' : 'PORTRAIT'}_${chosen.type}` : 'AUTO', table });
+    
   }
   // Winner LAST chalao: ground result + stair cache (upper / tower) isi ke hain
   return runWith(chosen ?? null);

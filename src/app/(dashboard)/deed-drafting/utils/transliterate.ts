@@ -101,7 +101,7 @@ async function fetchFromGoogle(queryText: string, langCode: string): Promise<str
       if (hit) return hit;
       return null; // API ne jawab diya par suggestion nahi — retry ka fayda nahi
     } catch (err) {
-      if (attempt === 1) console.error("Transliteration error:", err);
+      if (attempt === 1) {}
     } finally {
       if (timer) clearTimeout(timer);
     }

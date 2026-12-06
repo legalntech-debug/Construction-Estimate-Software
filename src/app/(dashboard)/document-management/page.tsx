@@ -112,7 +112,7 @@ export default function DocumentManagementSystem() {
       .select("*")
       .order("id", { ascending: false });
     if (data) setDocuments(data);
-    if (error) console.error("Error fetching docs:", error);
+    if (error) {}
   };
 
   useEffect(() => {

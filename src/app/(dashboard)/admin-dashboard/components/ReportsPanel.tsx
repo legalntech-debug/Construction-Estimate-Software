@@ -6,7 +6,7 @@ import { Download } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import DashboardChart from './DashboardChart';
 import {
-  EXCLUDED_ADMIN_USER_ID, REPORT_PERIOD_LABEL, addMonths, currentISTMonth, inr, inr0, isRevenueRow, istDateKey, istMonthKey,
+  EXCLUDED_ADMIN_USER_ID, isInternalUser, REPORT_PERIOD_LABEL, addMonths, currentISTMonth, inr, inr0, isRevenueRow, istDateKey, istMonthKey,
   monthLabel, periodStartMs, previousWindow, resolveAmount, revenueByFY, revenueBySource, round2, hasGatewayPayment,
   isServiceRecord, type ReportPeriod, type RevenueTxn,
 } from '../lib/finance';
@@ -38,7 +38,7 @@ export default function ReportsPanel({ period, buildHref, records, monthlyCases,
   const startMs = useMemo(() => periodStartMs(period), [period]);
   const prevWin = useMemo(() => previousWindow(period), [period]);
 
-  const isPublic = (t: any) => t.user_id !== EXCLUDED_ADMIN_USER_ID;
+  const isPublic = (t: any) => !isInternalUser(t.user_id, EXCLUDED_ADMIN_USER_ID);
   const inWin = (t: any, a: number, b: number) => {
     const ms = new Date(t.created_at || 0).getTime();
     return ms >= a && ms < b;

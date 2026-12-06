@@ -282,7 +282,7 @@ export function getAutoRoomsForFloor(
   const W = Number(width) || 20;
   const L = Number(length) || 50;
 
-  console.log(`[getAutoRoomsForFloor] floor=${floorName}, W=${W}, L=${L}, isGround=${isGround}`);
+  
 
   // ✅ Area rule: walls ke 4" (0.67 ft) wapas jodkar gross plot area (15x40 = 600 exact)
   const ruleArea = Math.round((W + 0.67) * (L + 0.67));
@@ -342,7 +342,7 @@ export function getAutoRoomsForFloor(
     rooms.push("staircase");
   }
 
-  console.log(`[getAutoRoomsForFloor] UPPER returning:`, rooms);
+  
   return rooms;
 }
 

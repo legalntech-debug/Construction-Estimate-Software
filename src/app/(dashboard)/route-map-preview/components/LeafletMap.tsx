@@ -223,7 +223,7 @@ export default function LeafletMap({
         mapRef.current = map;
         setReady(true);
       })
-      .catch((err) => console.error("Map initialisation failed:", err));
+      .catch((err) => void 0);
 
     return () => {
       cancelled = true;
@@ -328,14 +328,14 @@ export default function LeafletMap({
         const gl = layer.getMaplibreMap?.();
         if (gl) {
           gl.once("idle", () => setGlStatus("ready"));
-          gl.on("error", (e: any) => console.warn("Topo map warning:", e?.error?.message || e));
+          gl.on("error", (e: any) => void 0);
         } else {
           setGlStatus("ready");
         }
       })
       .catch((err) => {
         if (request !== glRequestRef.current) return;
-        console.error("Topo map could not be created:", err);
+        
         setGlStatus("idle");
         onTopoFailedRef.current?.(String(err?.message || err));
       });

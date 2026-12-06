@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from 'react';
 import RazorpayTableWithFilter from '@/app/components/RazorpayTableWithFilter';
+import { isRefundedRef } from '../lib/finance';
 
 interface AdminRazorpayLiveWidgetProps {
   transactions: any[];
@@ -17,7 +18,8 @@ export default function AdminRazorpayLiveWidget({
   const [isHidden, setIsHidden] = useState(false);
 
   const formattedTransactions = useMemo(() => {
-    return transactions.map((item) => {
+    // refunded cases are not revenue: keep them out of this list and its totals
+    return transactions.filter((t) => !isRefundedRef(t)).map((item) => {
       /* ---------- 1. CASE TYPE RESOLUTION ---------- */
       let resolvedCaseType = item.case_type || item.caseType || item.estimate_type;
 

@@ -226,7 +226,7 @@ function generateTowerPlan(
         floorToFloorHeightFeet: floorToFloorHeight,
       }).staircase;
   if (!inheritedSpec && typeof console !== 'undefined') {
-    console.warn('[generateTowerPlan] ⚠️ Ground stair spec nahi mila — tower stair alag calculate hui. Pehle GROUND generate karo.');
+    
   }
 
   // Renderer ke liye: spec room par DIRECT (renderer rm.staircaseSpec padhta hai) + stairMeta
@@ -258,10 +258,7 @@ function generateTowerPlan(
   }
 
   if (typeof console !== 'undefined') {
-    console.log('[generateTowerPlan] ✅ tower anchored on upper-floor stair', {
-      canvas: { W, H }, stair: st, room: layout.room, placement: layout.placement,
-      stairArea: layout.stairArea, roomArea: layout.roomArea, totalArea: layout.totalArea,
-    });
+    
   }
 
   return { rooms, stair, layout };
@@ -338,17 +335,7 @@ export function generateDynamicFloorPlan(request: DynamicFloorRequest, maxFootpr
     warnings.push('Tower/Mumty is planned as dynamic open terrace plus vertical stair headroom core; final authority/structural checks remain required.');
   } else {
     if (typeof console !== 'undefined') {
-      console.log('[PLANNING ENGINE] GENERATE FLOOR', {
-        floorName, width: clearW, length: clearL,
-        planningArea: request.planningArea,
-        mode: request.planningMode,
-        hasParking,
-        isGround,
-        selectedRooms: request.selectedRooms,
-        groundStairPosition: request.groundStairPosition,
-        groundStairRelativeOffset: request.groundStairRelativeOffset,
-        groundFloorProgram: request.groundFloorProgram,
-      });
+      
     }
 
     setGroundWetStack(isGround ? null : (request.groundWetStack || null));
@@ -390,21 +377,11 @@ export function generateDynamicFloorPlan(request: DynamicFloorRequest, maxFootpr
     furnitureChecks = smart.furnitureChecks;
 
     if (typeof console !== 'undefined') {
-      console.log('[ENGINE] 🔍 roomPlanner output doors:', smart.rooms.map((r: any) => ({
-        name: r.name,
-        doors: (r.doors || []).map((d: any) => ({ id: d.id, wall: d.wall, offset: d.offsetFeet, renderSymbol: d.renderSymbol }))
-      })));
+      
     }
 
     if (typeof console !== 'undefined') {
-      console.log('[PLANNING ENGINE] FLOOR RESULT', {
-        floorName,
-        roomCount: smart.rooms.length,
-        rooms: smart.rooms.map((r: any) => ({ name: r.name, x: r.x, y: r.y, w: r.w, h: r.h, subZoneOf: r.subZoneOf })),
-        errors: smart.errors,
-        warnings: smart.warnings,
-        stair: smart.staircase,
-      });
+      
     }
   }
 
@@ -433,9 +410,7 @@ export function generateDynamicFloorPlan(request: DynamicFloorRequest, maxFootpr
     });
 
     if (typeof console !== 'undefined') {
-      console.log('[ENGINE] 🔍 Tower rooms preserved:', rooms.map((r: any) => ({
-        name: r.name, x: r.x, y: r.y, w: r.w, h: r.h,
-      })));
+      
     }
   }
 
@@ -447,13 +422,10 @@ export function generateDynamicFloorPlan(request: DynamicFloorRequest, maxFootpr
   }
 
   // v19: plan + openings ban jaane ke baad koi door kisi doosre door / stair se cross na kare (position -> hinge -> swing side)
-  if (!isTower) { try { opened = resolveDoorConflicts(opened as any[], layoutW, layoutL) as any[]; } catch (e) { console.warn('[DOOR RESOLVER] failed', e); } }
+  if (!isTower) { try { opened = resolveDoorConflicts(opened as any[], layoutW, layoutL) as any[]; } catch (e) {  } }
 
   if (typeof console !== 'undefined') {
-    console.log('[ENGINE] 🔍 after openingPlanner doors:', opened.map((r: any) => ({
-      name: r.name,
-      doors: (r.doors || []).map((d: any) => ({ id: d.id, wall: d.wall, offset: d.offsetFeet, renderSymbol: d.renderSymbol }))
-    })));
+    
   }
 
   const openingWarnings: string[] = [];
@@ -653,7 +625,7 @@ function applyShapeFitToPlan(plan: any, fit: PlotShapeFit, originX: number, orig
         ext.extWalls = (ext.extWalls || []).filter((l: number[]) => !(inWing(l[0], l[1]) && inWing(l[2], l[3])));
         plan.warnings = [...(plan.warnings || []), `L-shape: wing me ${wr.added.join(', ')} banaye gaye.`];
       }
-    } catch (e) { console.error('[PLANNING ENGINE] L wing planning failed', e); }
+    } catch (e) {  }
     // v31: extension jahan tak koi bhi habitable room ka rasta (>= 3.2 ft khuli shared edge) nahi pahunchta (wet stack / services ne edge band kar di)
     // use banda kamra na bana kar khula court (unbuilt) rakho - warna bandh, bina darwaze ka hissa banta hai
     try {
@@ -828,11 +800,7 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
   if (groundKey) {
     groundStairPos = null; groundStairOffset = null; groundFloorProgram = [];
   } else if (typeof console !== 'undefined') {
-    console.log('[PLANNING ENGINE] Using stair info from parent:', {
-      groundStairPos,
-      groundStairOffset,
-      groundFloorProgram,
-    });
+    
   }
 
   let groundWet: GroundWetStack | null = null;
@@ -1015,31 +983,20 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
         }
         groundWet = extractGroundWetStack(plan.rooms as any[]);
         groundFloorProgram = plan.rooms.map((r: any) => String(r.name || '').toLowerCase().replace(/\s+/g, '_'));
-      } catch (e) { console.error('[PLANNING ENGINE] ground stair extract failed', e); }
+      } catch (e) {  }
     }
 
     if (useFit && floorFit) {
       try { applyShapeFitToPlan(plan as any, floorFit, maxFootprint.originX, maxFootprint.originY, !!lShapeGeo, lShapeGeo && floorFit ? (isGround ? 'GROUND' : 'UPPER') : null); if (rectNote) (plan as any).warnings = [...((plan as any).warnings || []), rectNote]; }
-      catch (e) { console.error('[PLANNING ENGINE] shape fit failed', e); }
+      catch (e) {  }
     }
 
     if (typeof console !== 'undefined') {
-      console.log('[PLANNING ENGINE] FLOOR FINAL', {
-        floor: floorName,
-        roomCount: plan.rooms.length,
-        errors: plan.errors,
-        warnings: plan.warnings,
-        connectivity: plan.connectivity,
-      });
+      
       if (!isGround) {
         const stair = plan.rooms.find((r: any) => String(r.name || '').toUpperCase().includes('STAIR'));
         if (stair) {
-          console.log(`[PLANNING ENGINE] ${floorName} stair:`, {
-            x: stair.x, y: stair.y, w: stair.w, h: stair.h,
-            placementRule: (stair as any).placementRule,
-            inheritedFrom: (stair as any).inheritedFrom,
-            subZoneOf: (stair as any).subZoneOf,
-          });
+          
         }
       }
     }
@@ -1062,24 +1019,21 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
   }
 
   if (typeof console !== 'undefined') {
-    console.groupCollapsed('[PLANNING ENGINE] PIPELINE TRACE');
-    console.log('[PLANNING ENGINE] master=architecturalPlanningEngine.ts');
-    console.log('[PLANNING ENGINE] room placement=roomPlanner.ts');
-    console.log('[PLANNING ENGINE] parking=parkingPlanner.ts');
-    console.log('[PLANNING ENGINE] stair=stairPlanner.ts');
-    console.log('[PLANNING ENGINE] openings=openingPlanner.ts');
-    console.log('[PLANNING ENGINE] validation=validationEngine.ts');
-    console.log('[PLANNING ENGINE] renderer=components/CadFloorPlansView.tsx');
-    console.groupEnd();
-    console.groupCollapsed('[PLANNING ENGINE] BUILDING SUMMARY');
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     for (const floorName of selectedFloors) {
       const p = floors[floorName];
-      console.log(floorName, {
-        rooms: p?.rooms?.map((r: any) => `${r.name} ${Number(r.w || 0).toFixed(2)}x${Number(r.h || 0).toFixed(2)} @ ${Number(r.x || 0).toFixed(2)},${Number(r.y || 0).toFixed(2)}`),
-        errors: p?.errors, warnings: p?.warnings, stair: p?.staircase,
-      });
+      
     }
-    console.groupEnd();
+    
   }
 
   const elevation = calculateElevationProfile(selectedFloors, num(payload?.floorToFloorHeightFeet, 10));

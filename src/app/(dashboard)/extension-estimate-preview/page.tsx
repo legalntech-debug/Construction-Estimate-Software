@@ -1,7 +1,10 @@
 "use client";
 
+import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
+import { saveCaseInput } from "@/lib/caseInputSnapshot";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import "./print.css";
@@ -140,7 +143,7 @@ export default function ExtensionEstimatePreviewPage() {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [EXTENSION DB PRICING] ${targetState} = ₹${display.price}`);
+          
         } else {
           const fallbackPrice = getItemRate(targetState, "estimate");
           setGatewayFeeAmount(fallbackPrice);
@@ -152,10 +155,10 @@ export default function ExtensionEstimatePreviewPage() {
             savings: 0,
             isFromDB: false,
           });
-          console.log(`⚠️ [EXTENSION FALLBACK PRICING] ${targetState} = ₹${fallbackPrice}`);
+          
         }
       } catch (err) {
-        console.error("[EXTENSION PRICING FETCH ERROR]", err);
+        
         if (!alive) return;
         const fallbackPrice = getItemRate(targetState, "estimate");
         setGatewayFeeAmount(fallbackPrice);
@@ -218,7 +221,7 @@ export default function ExtensionEstimatePreviewPage() {
         loadMasterItem(Number(parsedData.rate_per_sqft));
       }
     } catch (e) {
-      console.error("Error parsing preview data", e);
+      
     }
   }, []);
 
@@ -576,7 +579,7 @@ export default function ExtensionEstimatePreviewPage() {
         p_total_builtup_area: Number(estimate?.total_builtup_area || 0),
         p_total_construction_cost: Number(estimate?.total_value || 0),
         p_ref_no: activeRefNo,
-        p_status: 'pending',
+        p_status: await resolveKeepStatus(activeRefNo, 'pending'),
         p_payment_status: paymentData?.p_payment_status || 'paid',
         p_order_id: paymentData?.p_order_id || null,
         p_payment_id: paymentData?.p_payment_id || null,
@@ -592,6 +595,10 @@ export default function ExtensionEstimatePreviewPage() {
         }
         
         const result = data[0];
+        void saveCaseInput(result.ref_no, 'EXTENSION', {
+          floor_modes: estimate?.floor_modes || {},
+          selected_floors: estimate?.selected_floors || Object.keys(estimate?.floor_details || {}),
+        });
         setEstimate((prev: any) => ({ ...prev, id: result.estimate_id, ref_no: result.ref_no }));
         setIsFinalized(true);
         setIsPaid(true);
@@ -1517,6 +1524,9 @@ export default function ExtensionEstimatePreviewPage() {
           router.push("/extension-estimate");
         }}
       />
+      <div className="no-print print:hidden flex justify-center my-4">
+        <MakePlanButton estimate={estimate} />
+      </div>
     </div>
   );
 }

@@ -52,7 +52,7 @@ export default function ConstructionPlanPage() {
 
         if (alive) setChecking(false);
       } catch (err) {
-        console.warn('[ConstructionPlanPage] session check failed:', err);
+        
         // Fail-open: the preview page enforces payment, so do not trap the user here
         if (alive) setChecking(false);
       }

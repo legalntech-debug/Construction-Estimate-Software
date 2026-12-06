@@ -167,9 +167,9 @@ _DRC Software Engine — Refund Verification_`;
         whatsapp_sent_count: currentCount + 1,
       }));
 
-      console.log('✅ WhatsApp tracking saved in DB');
+      
     } catch (e) {
-      console.warn('WhatsApp tracking failed:', e);
+      
     }
   };
 
@@ -184,7 +184,7 @@ _DRC Software Engine — Refund Verification_`;
       };
       await emailjs.send('service_g8hpevj', 'template_4sqme4r', templateParams, 'grxZ-VWExc0FNxr5n');
     } catch (err) {
-      console.error('EmailJS dispatch failed:', err);
+      
     }
   };
 

@@ -26,7 +26,7 @@ export default function PaymentsPage() {
       .eq("id", invoiceId);
 
     if (error) {
-      console.error("Error updating UTR:", error);
+      
       alert(`Error: ${error.message}`);
     } else {
       alert("UTR Number successfully save ho gaya!");
@@ -63,7 +63,7 @@ export default function PaymentsPage() {
     const { data: invs, error } = await query;
       
     if (error) {
-      console.error("Supabase Error (Fetch Invoices):", error);
+      
     } else {
       setInvoices(invs || []);
     }

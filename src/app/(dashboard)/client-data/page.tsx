@@ -25,10 +25,10 @@ export default function ClientDataPage() {
       .order("client_name", { ascending: true });
 
     if (error) {
-      console.log("Error:", error);
+      
       setClients([]);
     } else {
-      console.log("Total records fetched:", data?.length);
+      
       setClients(data || []);
     }
 

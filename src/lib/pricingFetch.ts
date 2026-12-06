@@ -44,7 +44,7 @@ export async function fetchPricingRow(
       .eq('active', true);
 
     if (error || !data || data.length === 0) {
-      console.warn(`[fetchPricingRow] No rows for ${caseType} × ${stateName}`);
+      
       return null;
     }
 
@@ -72,7 +72,7 @@ export async function fetchPricingRow(
 
     return null;
   } catch (err) {
-    console.error('[fetchPricingRow] Error:', err);
+    
     return null;
   }
 }
@@ -92,7 +92,7 @@ export async function fetchStatePricing(
       .eq('active', true);
 
     if (error || !data) {
-      console.warn('[fetchStatePricing] DB error, using fallback');
+      
       return {};
     }
 
@@ -133,7 +133,7 @@ export async function fetchStatePricing(
 
     return result;
   } catch (err) {
-    console.error('[fetchStatePricing] Error:', err);
+    
     return {};
   }
 }

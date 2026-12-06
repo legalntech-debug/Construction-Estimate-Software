@@ -24,7 +24,7 @@ export default function Section1CaseInfo({ formData, handleChange, setFormData }
         .select('client_name, representative_name');
 
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 

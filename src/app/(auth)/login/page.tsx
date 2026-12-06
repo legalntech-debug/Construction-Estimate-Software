@@ -53,7 +53,7 @@ export default function LoginPage() {
           .maybeSingle();
 
         if (profileError) {
-          console.error('Error fetching profile:', profileError);
+          
         }
 
         // Check if terms are already accepted

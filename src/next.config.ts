@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  /* config options here */
+  poweredByHeader: false,
+  compress: true,
+  reactStrictMode: true,
+  compiler: { removeConsole: { exclude: ['error'] } },
+  experimental: { optimizePackageImports: ['lucide-react', 'date-fns', 'recharts'] },
   typescript: {
     // Dangerously allow production builds to successfully complete even if
     // your project has type errors.

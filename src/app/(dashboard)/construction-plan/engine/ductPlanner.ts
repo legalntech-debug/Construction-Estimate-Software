@@ -113,7 +113,7 @@ export function optimizeWetCore(rooms: FloorRoom[]): FloorRoom[] {
 
   // 5. Best candidate select karo
   if (!candidates.length) {
-    console.warn('[DUCT PLANNER] No valid non-overlapping position found for DUCT.');
+    
     return rooms;
   }
 

@@ -197,9 +197,9 @@ export default function PartnerDashboardPage() {
       }
     }
 
-    console.log('🔍 User:', session.user.email);
-    console.log('🔍 isCEO:', isCEO, '| isCoPartner:', isCoPartner);
-    console.log('🔍 isLevel1:', isLevel1);
+    
+    
+    
 
     setLoading(false);
   };

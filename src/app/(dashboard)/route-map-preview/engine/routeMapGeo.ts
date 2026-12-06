@@ -194,7 +194,7 @@ const runOverpass = async (query: string, onRetry?: () => void): Promise<Overpas
       return { elements: Array.isArray(json.elements) ? json.elements : [] };
     } catch (e: any) {
       lastError = e?.name === "AbortError" ? "TIMEOUT" : "NETWORK ERROR";
-      console.warn("Overpass request failed:", url, e);
+      
     } finally {
       clearTimeout(timer);
     }

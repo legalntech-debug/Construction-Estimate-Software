@@ -631,11 +631,7 @@ export function validateConstructionPlan(
 
   // ✅ Quieter log — only summary
   if (typeof console !== 'undefined') {
-    console.log('[VALIDATION ENGINE]', {
-      isValid: result.isValid,
-      errorCount: result.errors.length,
-      warningCount: result.warnings.length,
-    });
+    
   }
 
   return result;

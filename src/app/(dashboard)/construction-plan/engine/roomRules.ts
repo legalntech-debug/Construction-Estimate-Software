@@ -108,7 +108,7 @@ export function getRoomDefinition(roomKey: string | undefined | null): RoomDefin
   // ✅ Guard: null/undefined
   if (roomKey === undefined || roomKey === null) {
     if (typeof console !== 'undefined') {
-      console.warn('[ROOM RULES] getRoomDefinition called with null/undefined key, using fallback.');
+      
     }
     return FALLBACK_ROOM_DEFINITION;
   }
@@ -116,7 +116,7 @@ export function getRoomDefinition(roomKey: string | undefined | null): RoomDefin
   // ✅ Guard: non-string types
   if (typeof roomKey !== 'string') {
     if (typeof console !== 'undefined') {
-      console.warn('[ROOM RULES] getRoomDefinition called with non-string key:', roomKey, ', using fallback.');
+      
     }
     return FALLBACK_ROOM_DEFINITION;
   }
@@ -125,7 +125,7 @@ export function getRoomDefinition(roomKey: string | undefined | null): RoomDefin
   const normalizedKey = roomKey.trim().toUpperCase();
   if (!normalizedKey) {
     if (typeof console !== 'undefined') {
-      console.warn('[ROOM RULES] getRoomDefinition called with empty key, using fallback.');
+      
     }
     return FALLBACK_ROOM_DEFINITION;
   }
@@ -137,7 +137,7 @@ export function getRoomDefinition(roomKey: string | undefined | null): RoomDefin
 
   if (!found) {
     if (typeof console !== 'undefined') {
-      console.warn(`[ROOM RULES] No definition found for key "${normalizedKey}", using fallback.`);
+      
     }
     return FALLBACK_ROOM_DEFINITION;
   }

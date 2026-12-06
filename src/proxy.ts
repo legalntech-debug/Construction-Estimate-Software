@@ -68,7 +68,7 @@ export async function proxy(request: NextRequest) {
       return NextResponse.redirect(new URL('/login', request.url));
     }
   } catch (error) {
-    console.error('Proxy Auth Check Error:', error);
+    
     // नेटवर्क एरर आने पर अनपेक्षित अटकाव रोकने के लिए रिस्पॉन्स पास करें
     return supabaseResponse;
   }

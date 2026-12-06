@@ -87,7 +87,7 @@ export default function RechargeModal({
         setAdminRemark(data[0].admin_remark);
       }
     } catch (err) {
-      console.error('Error fetching recharge history:', err);
+      
     }
   };
 
@@ -210,7 +210,7 @@ export default function RechargeModal({
       }
       onClose();
     } catch (error: any) {
-      console.error('Submission failed:', error);
+      
       alert('Failed to submit recharge request: ' + (error.message || error));
     } finally {
       setLoading(false);

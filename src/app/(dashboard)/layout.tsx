@@ -35,7 +35,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   useEffect(() => {
     const checkUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
+      // getSession reads the local session (no network round-trip) -> shell appears instantly, also on slow internet.
+      // Real protection stays server-side (proxy.ts + RLS + DB triggers).
+      const { data: { session } } = await supabase.auth.getSession();
+      const user = session?.user;
       if (user) {
         setUserId(user.id);
         
@@ -58,14 +61,14 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   // Agar preview page hai toh bina sidebar/nav ke render karein
   if (isPreviewPage) {
     return (
-      <div key={pathname} className="min-h-screen bg-slate-100 w-full overflow-y-auto">
+      <div className="min-h-screen bg-slate-100 w-full overflow-y-auto">
         {children}
       </div>
     );
   }
 
   return (
-    <div key={pathname} className="flex h-dvh w-screen overflow-hidden bg-slate-100 fixed inset-0 isolate">
+    <div className="flex h-dvh w-screen overflow-hidden bg-slate-100 fixed inset-0 isolate">
       {userId && !isAdmin && <UserStatusTracker userId={userId} />}
 
       {/* 1. DESKTOP SIDEBAR (Force hidden on mobile via !hidden) */}

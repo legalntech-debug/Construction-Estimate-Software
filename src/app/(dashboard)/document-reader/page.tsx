@@ -54,7 +54,7 @@ export default function DocumentReader() {
 
       await worker.terminate();
     } catch (error) {
-      console.error(error);
+      
       setExtractedText("Error reading document.");
     } finally {
       setLoading(false);

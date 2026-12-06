@@ -16,7 +16,7 @@ export default function AdminPendingApprovalsWidget({ onActionComplete }: { onAc
       if (error) throw error;
       setRequests(data || []);
     } catch (err: any) {
-      console.error('Error fetching pending approvals:', err.message);
+      
     } finally {
       setLoading(false);
     }

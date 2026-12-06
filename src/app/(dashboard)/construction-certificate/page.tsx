@@ -132,7 +132,7 @@ export default function ConstructionCertificatePage() {
           String(session.user.email || "").toLowerCase() === OWNER_EMAIL
         );
       } catch (err) {
-        console.error("Admin check error:", err);
+        
       }
     })();
   }, []);
@@ -195,7 +195,7 @@ export default function ConstructionCertificatePage() {
           setSelectedFloors(Object.keys(parsed.floor_details));
         }
       } catch (e) {
-        console.error("Failed to parse saved certificate data:", e);
+        
       }
     }
   }, []);
@@ -208,7 +208,7 @@ export default function ConstructionCertificatePage() {
         .select('client_name, representative_name');
       
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 

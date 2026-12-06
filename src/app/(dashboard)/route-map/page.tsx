@@ -119,7 +119,7 @@ export default function RouteMapInputPage() {
       setFeeMode(parsed.fee_mode || "AUTO");
       if (parsed.fee_amount) setManualFee(parsed.fee_amount);
     } catch (e) {
-      console.error("Failed to parse saved route map data:", e);
+      
     }
   }, []);
 
@@ -130,7 +130,7 @@ export default function RouteMapInputPage() {
         .select("client_name, representative_name");
 
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 
@@ -299,7 +299,7 @@ export default function RouteMapInputPage() {
         created_at: new Date().toISOString(),
       }]);
 
-      if (historyError) console.error("Error writing route map history:", historyError.message);
+      if (historyError) {}
     }
 
     // Carry the preview page fields over when the same record is generated again

@@ -269,14 +269,6 @@ export default function MobileHeader() {
                 </Link>
               </div>
 
-              {/* VALUATION ASSESSMENT */}
-              <div className={isSidebarRestricted ? 'opacity-40 cursor-not-allowed pointer-events-none' : ''}>
-                <Link href="/valuation-assessment" onClick={() => setIsOpen(false)} className="w-full text-left px-4 py-2 hover:bg-blue-900 flex items-center gap-2 transition rounded">
-                  <span>🤖</span>
-                  <span className="font-bold">VALUATION ASSESSMENT</span>
-                </Link>
-              </div>
-
               {/* MIS */}
               <Link href="/mis" onClick={() => setIsOpen(false)} className="block px-4 py-2 hover:bg-blue-900 bg-blue-900/40 rounded transition">
                 📊 MIS

@@ -249,14 +249,14 @@ function addDoor(
   // ✅ FIX #1: Agar same door ID already exists — SKIP karo (replace mat karo)
   const existsById = room.doors.some((d: any) => String(d.id) === String(id));
   if (existsById) {
-    console.log(`[OPENING PLANNER] ⏭️ Door ${id} already exists in ${room.name} — SKIPPING`);
+    
     return;
   }
 
   // ✅ FIX #2: Same wall + same offset pe koi door hai to bhi skip karo
   const exists = room.doors.some((d) => d.wall === wall && Math.abs(d.offsetFeet - offset) < 0.75);
   if (exists) {
-    console.log(`[OPENING PLANNER] ⏭️ Door on ${room.name} at ${wall}:${offset.toFixed(2)} already exists — SKIPPING`);
+    
     return;
   }
 
@@ -276,7 +276,7 @@ function addDoor(
     ...(id.startsWith('shared-') ? { sharedOpeningId: id } : {})
   } as any);
 
-  console.log(`[OPENING PLANNER] ✅ Added door ${id} to ${room.name} at ${wall}:${offset.toFixed(2)}`);
+  
 }
 
 function addWindow(room: RoomLayout, wall: PlacedWindow["wall"], offsetFeet: number, lengthFeet: number, windowType: PlacedWindow["windowType"], id: string) {
@@ -449,7 +449,7 @@ export function generateFloorOpenings(
     });
   });
 
-  console.log(`[OPENING PLANNER] 📋 Existing doors:`, Array.from(existingDoorIds));
+  
 
   const W = Number(floorW || Math.max(...updated.map((r) => r.x + r.w), 0));
   const H = Number(floorH || Math.max(...updated.map((r) => r.y + r.h), 0));
@@ -545,7 +545,7 @@ export function generateFloorOpenings(
     existingDoorIds.has('shared-shared-parking-hall');
 
   if (hasRoomPlannerSharedDoor) {
-    console.log('[OPENING PLANNER] ⏭️ SKIPPING parking↔living door — roomPlanner already set it');
+    
   } else if (rootParking >= 0 && rootHall >= 0) {
     const idxEdge = adjacency.findIndex((e) => (e.a === rootParking && e.b === rootHall) || (e.a === rootHall && e.b === rootParking));
     if (idxEdge >= 0) {
@@ -743,7 +743,7 @@ export function generateFloorOpenings(
       existingDoorIds.has(`shared-${edge.b}-${edge.a}`);
 
     if (alreadyExists) {
-      console.log(`[OPENING PLANNER] ⏭️ Edge ${edge.a}-${edge.b} already has door — SKIPPING`);
+      
       connected.add(edge.a);
       connected.add(edge.b);
       usedEdges.add(`${Math.min(edge.a, edge.b)}-${Math.max(edge.a, edge.b)}`);
@@ -755,7 +755,7 @@ export function generateFloorOpenings(
       hasDoorOnBoundary(roomA, edge.boundary.wallForA, edge.boundary) ||
       hasDoorOnBoundary(roomB, edge.boundary.wallForB, edge.boundary)
     ) {
-      console.log(`[OPENING PLANNER] ⏭️ Edge ${edge.a}-${edge.b} boundary par door pehle se hai — SKIPPING`);
+      
       connected.add(edge.a);
       connected.add(edge.b);
       usedEdges.add(`${Math.min(edge.a, edge.b)}-${Math.max(edge.a, edge.b)}`);
@@ -905,7 +905,7 @@ export function generateFloorOpenings(
       gate.swingDirection = "INWARDS";
     }
   } else if (hasParkingGate) {
-    console.log('[OPENING PLANNER] ⏭️ SKIPPING parking main gate — already exists');
+    
   }
 
   // ============================================================

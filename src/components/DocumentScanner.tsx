@@ -120,7 +120,7 @@ export default function DocumentScanner({ onScanComplete }: DocumentScannerProps
       await worker.terminate();
       alert("Document scanned and details filled successfully!");
     } catch (error) {
-      console.error(error);
+      
       alert("Error reading document. Please make sure the document is clear.");
     } finally {
       setLoading(false);

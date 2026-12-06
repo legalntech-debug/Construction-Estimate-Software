@@ -253,7 +253,7 @@ type Variant = { off: number; hinge: 'START' | 'END'; inside: boolean; disp: num
  */
 export function resolveDoorConflicts(rooms: any[], W: number, H: number): any[] {
   const all = rooms as any[];
-  try { fixWetBlockDoorClashes(all); } catch (e) { if (typeof console !== 'undefined') console.warn('[WET/DOOR] fix failed', e); }
+  try { fixWetBlockDoorClashes(all); } catch (e) { if (typeof console !== 'undefined') {} }
   let guard = 0;
   let conflicts = findDoorConflicts(all);
   const MOVABLE = (d: any) => isRendered(d) && !isDouble(d) && String(d.doorType || '').toUpperCase() !== 'MAIN';
@@ -319,6 +319,6 @@ export function resolveDoorConflicts(rooms: any[], W: number, H: number): any[] 
     conflicts = findDoorConflicts(all);
     if (conflicts.length >= before) break;
   }
-  if (conflicts.length && typeof console !== 'undefined') console.warn('[DOOR RESOLVER] bache hue conflicts', conflicts.map(c => `${c.roomA}${c.roomB ? '/' + c.roomB : ''}:${c.kind}`));
+  if (conflicts.length && typeof console !== 'undefined') {}
   return rooms;
 }

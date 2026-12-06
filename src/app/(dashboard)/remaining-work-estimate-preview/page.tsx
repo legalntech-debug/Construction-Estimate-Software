@@ -1,7 +1,10 @@
 "use client";
 
+import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { resolveKeepStatus } from "@/lib/keepFeeStatus";
+import { saveCaseInput } from "@/lib/caseInputSnapshot";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 import { QRCodeSVG } from 'qrcode.react';
@@ -244,7 +247,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       setIsPaid(true);
       setRequiresPayment(false);
     } catch (err) {
-      console.error("Error checking payment status:", err);
+      
     }
   };
 
@@ -279,7 +282,7 @@ export default function RemainingWorkEstimatePreviewPage() {
             savings: display.savings,
             isFromDB: true,
           });
-          console.log(`💰 [REMAINING WORK DB PRICING] ${targetState} = ₹${display.price}`);
+          
         } else {
           const fallbackPrice = getItemRate(targetState, "estimate");
           setGatewayFeeAmount(fallbackPrice);
@@ -291,10 +294,10 @@ export default function RemainingWorkEstimatePreviewPage() {
             savings: 0,
             isFromDB: false,
           });
-          console.log(`⚠️ [REMAINING WORK FALLBACK PRICING] ${targetState} = ₹${fallbackPrice}`);
+          
         }
       } catch (err) {
-        console.error("[REMAINING WORK PRICING FETCH ERROR]", err);
+        
         if (!alive) return;
         const fallbackPrice = getItemRate(targetState, "estimate");
         setGatewayFeeAmount(fallbackPrice);
@@ -336,7 +339,7 @@ export default function RemainingWorkEstimatePreviewPage() {
           });
         }
       } catch (err) {
-        console.error("Error loading estimate from storage:", err);
+        
       }
     };
 
@@ -414,7 +417,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       if (!ok) return;
       await printAfterRender();
     } catch (error) {
-      console.error("Save failed", error);
+      
     } finally {
       setIsSaving(false);
     }
@@ -622,7 +625,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       if (!(await ensureSaved())) return;
       downloadBlob(await buildPdfBlob());
     } catch (err) {
-      console.error("PDF error:", err);
+      
       alert("PDF nahi ban paya. Kripya dobara try karein.");
     } finally {
       setIsPdfBusy(false);
@@ -648,7 +651,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       }
     } catch (err: any) {
       if (err?.name !== "AbortError") {
-        console.error("Share error:", err);
+        
         alert("Share nahi ho paya. Kripya 'Download PDF' use karein.");
       }
     } finally {
@@ -716,7 +719,7 @@ export default function RemainingWorkEstimatePreviewPage() {
             // After payment, stay on the finalized page (with ref no); no automatic print or redirect
             window.scrollTo({ top: 0, behavior: "smooth" });
           } catch (error) {
-            console.error("Payment sync error:", error);
+            
             alert("Payment successful but system failed to update status.");
           }
         },
@@ -730,7 +733,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       const rzp = new (window as any).Razorpay(options);
       rzp.open();
     } catch (err) {
-      console.error("Payment Error:", err);
+      
       alert("Payment initialization failed. Please try again.");
     }
   };
@@ -942,7 +945,16 @@ export default function RemainingWorkEstimatePreviewPage() {
         p_estimate_type: estimate?.estimate_type || 'RENOVATION',
         p_plan_type: estimate?.plan_type || 'BASIC',
         p_rate_per_sqft: Number(estimate?.rate_per_sqft || 0),
-        p_floor_details: (estimate?.floor_details && typeof estimate.floor_details === 'object') ? estimate.floor_details : {},
+        p_floor_details: (() => {
+          // Keep the items chosen for every floor inside the saved floor details, so a reopen shows exactly the same selection
+          const fd: Record<string, any> = (estimate?.floor_details && typeof estimate.floor_details === 'object') ? estimate.floor_details : {};
+          const out: Record<string, any> = {};
+          Object.keys(fd).forEach((f) => {
+            const items = (estimate?.floor_wise_items && estimate.floor_wise_items[f]) || estimate?.selected_items || [];
+            out[f] = { ...fd[f], items: Array.isArray(items) ? items : [] };
+          });
+          return out;
+        })(),
         p_client_name: estimate?.client_name || '',
         p_representative: estimate?.representative || '',
         p_plot_area: Number(estimate?.plot_area || 0),
@@ -950,7 +962,7 @@ export default function RemainingWorkEstimatePreviewPage() {
         p_total_builtup_area: Number(estimate?.total_builtup_area || 0),
         p_total_construction_cost: Number(estimate?.total_value || 0),
         p_ref_no: activeRefNo,
-        p_status: 'pending',
+        p_status: await resolveKeepStatus(activeRefNo, 'pending'),
         p_payment_status: paymentData?.p_payment_status || 'paid',
         // On a same-ref update the stored payment identifiers are carried forward instead of being cleared
         p_order_id: paymentData?.p_order_id || (needsNewPayment ? null : savedPaymentRef.current.order_id) || null,
@@ -968,6 +980,11 @@ export default function RemainingWorkEstimatePreviewPage() {
         
         const result = data[0];
         const savedEstimate = { ...estimate, id: result.estimate_id, ref_no: result.ref_no };
+        void saveCaseInput(result.ref_no, 'REMAINING_WORK', {
+          floor_wise_items: estimate?.floor_wise_items || {},
+          selected_items: estimate?.selected_items || [],
+          selected_floors: estimate?.selected_floors || Object.keys(estimate?.floor_details || {}),
+        });
         setEstimate((prev: any) => ({ ...prev, id: result.estimate_id, ref_no: result.ref_no }));
         setIsFinalized(true);
         setIsPaid(true);
@@ -997,7 +1014,7 @@ export default function RemainingWorkEstimatePreviewPage() {
       }
       return false;
     } catch (error: any) {
-      console.error("Save Error:", error);
+      
       alert("Error: " + (error.message || "Failed to save data"));
       return false;
     } finally {
@@ -2520,6 +2537,7 @@ export default function RemainingWorkEstimatePreviewPage() {
             </button>
           )}
 
+        <MakePlanButton estimate={estimate} />
           <button
             onClick={() => {
               // Keep the entered data so the input form opens pre-filled; it is cleared only when the user leaves the flow

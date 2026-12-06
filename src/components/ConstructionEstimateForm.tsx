@@ -68,7 +68,7 @@ export default function ConstructionEstimateForm({
           setAmount(Number(totalArea) * Number(parsed.rate_per_sqft || 0));
         }
       } catch (e) {
-        console.error("Failed to parse saved estimate:", e);
+        
       }
     }
   }, []);
@@ -80,7 +80,7 @@ export default function ConstructionEstimateForm({
         .select('client_name, representative_name');
       
       if (error) {
-        console.error("Error fetching clients:", error);
+        
         return;
       }
 
@@ -334,7 +334,7 @@ export default function ConstructionEstimateForm({
         .update({ fee: finalFee, user_id: user.id })
         .eq('ref_no', finalRefNo);
         
-      if (updateError) console.error("Error updating fee:", updateError.message);
+      if (updateError) {}
     }
 
     const residentialActiveFloors = selectedFloors.filter((f) => f !== "BASEMENT" && f !== "TOWER");

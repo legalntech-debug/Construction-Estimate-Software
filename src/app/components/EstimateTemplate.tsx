@@ -92,7 +92,7 @@ const EstimateTemplate = ({ data }: { data: any }) => {
         .order('id', { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (error) console.error("Supabase Database Error:", error);
+      if (error) {}
       else if (record) setMasterData(record);
     };
     fetchMasterData();

@@ -45,7 +45,7 @@ export async function fetchWalletQuote(args: {
     if (!res.ok || !json?.ok) return { ...FAILED, message: json?.message || "Unable to verify wallet balance. Please try again." };
     return json as WalletQuote;
   } catch (e) {
-    console.error("[walletPay] quote failed:", e);
+    
     return { ...FAILED, message: "Unable to verify wallet balance. Please try again." };
   }
 }

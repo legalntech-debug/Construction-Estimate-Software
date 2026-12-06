@@ -94,7 +94,7 @@ export default function RouteMapPreviewPage() {
       const savedPhotos = sessionStorage.getItem(PHOTO_STORAGE_PREFIX + (parsed.ref_no || ""));
       if (savedPhotos) setPhotos(JSON.parse(savedPhotos));
     } catch (e) {
-      console.error("Failed to load route map data:", e);
+      
       router.replace("/route-map");
     }
   }, [router]);
@@ -105,7 +105,7 @@ export default function RouteMapPreviewPage() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch (e) {
-      console.error("Failed to persist route map data:", e);
+      
     }
   }, [data]);
 
@@ -269,7 +269,7 @@ export default function RouteMapPreviewPage() {
   // The vector topo map could not be created (libraries blocked, offline ...): continue with the road lines
   const handleTopoFailed = useCallback(
     (reason: string) => {
-      console.warn("Topo map unavailable:", reason);
+      
       updateData({ base_map: "lines" });
       setMessage("TOPO MAP UNAVAILABLE - USING ROAD LINES");
     },
@@ -392,7 +392,7 @@ export default function RouteMapPreviewPage() {
       });
       if (opened) return;
     } catch (e) {
-      console.error("Printing from a new window failed:", e);
+      
     }
     await prepare();
     window.print();

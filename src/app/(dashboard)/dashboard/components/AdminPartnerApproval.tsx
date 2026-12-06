@@ -64,7 +64,7 @@ export default function AdminPartnerApproval({ isAdmin, isApprover, userData }: 
       .order('partner_joined_date', { ascending: false });
 
     if (error) {
-      console.error('Partner fetch error:', error);
+      
       setLoading(false);
       return;
     }
@@ -89,7 +89,7 @@ export default function AdminPartnerApproval({ isAdmin, isApprover, userData }: 
         'postgres_changes',
         { event: '*', schema: 'public', table: 'partner_profiles' },
         (payload) => {
-          console.log('Partner profile changed:', payload);
+          
           fetchPendingPartners();
         }
       )

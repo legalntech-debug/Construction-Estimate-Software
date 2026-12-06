@@ -151,7 +151,7 @@ export default function RenovationEstimatePage() {
 
         setTotalBuiltUpArea(calculatedArea);
       } catch (e) {
-        console.error("Error parsing reopen data", e);
+        
       }
     }
   }, []);
@@ -163,7 +163,7 @@ export default function RenovationEstimatePage() {
         .select('client_name, representative_name');
 
       if (error) {
-        console.error("Supabase Error:", error);
+        
         return;
       }
 
@@ -382,7 +382,7 @@ export default function RenovationEstimatePage() {
             if (!confirm(`Ye estimate ${ESTIMATE_VALIDITY_DAYS} din se purana hai.\nNaya REF NO banega aur naye estimate ka payment lagega. Continue?`)) return;
             newRef = true; forceFlag = true; reason = "EXPIRED_60_DAYS";
           }
-        } catch (e) { console.error("Validity check failed", e); }
+        } catch (e) {  }
       }
 
       // 2) Name and/or address changed by more than the allowed percentage -> new reference number + new payment
@@ -437,7 +437,7 @@ export default function RenovationEstimatePage() {
               }),
               created_at: new Date().toISOString(),
             }]);
-          } catch (e) { console.error("Edit history error", e); }
+          } catch (e) {  }
         }
       }
     }

@@ -11,7 +11,7 @@ import RazorpayRevenueChart from '@/app/components/RazorpayRevenueChart';
 import PushNotificationManager from '@/components/PushNotificationManager';
 
 import {
-  EXCLUDED_ADMIN_USER_ID, FINANCE_RULES_VERSION, buildRevenueTxns, fetchAll, fetchRevenueSources, inr, inr0, istMonthKey,
+  EXCLUDED_ADMIN_USER_ID, FINANCE_RULES_VERSION, loadFinanceContext, isRefundedRef, buildRevenueTxns, fetchAll, fetchRevenueSources, inr, inr0, istMonthKey,
   currentISTMonth, rechargeBucket, round2, toNum, istDateKey, type RevenueTxn,
 } from './lib/finance';
 import { ERROR_TABLE, installErrorMonitor, reportSupabaseError } from './lib/errorMonitor';
@@ -20,6 +20,7 @@ import AdminBroadcastWidget from './components/AdminBroadcastWidget';
 import AdminCreateUserWidget from './components/AdminCreateUserWidget';
 import AdminPendingApprovalsWidget from './components/AdminPendingApprovalsWidget';
 import AdminRefundRequestsWidget from './components/AdminRefundRequestsWidget';
+import AdminCaseRefundsWidget from './components/AdminCaseRefundsWidget';
 import PremiumBillingWidget from './components/PremiumBillingWidget';
 import BusinessProfitSharingWidget from './components/BusinessProfitSharingWidget';
 import AdminRazorpayLiveWidget from './components/AdminRazorpayLiveWidget';
@@ -41,7 +42,7 @@ import { Badge, Btn, Card, EmptyState, Skeleton, Stat, tdCls, thCls, useToast } 
    ============================================================ */
 
 type TabKey =
-  | 'overview' | 'revenue' | 'wallet' | 'recharges' | 'refunds' | 'profit' | 'gst' | 'razorpay'
+  | 'overview' | 'revenue' | 'wallet' | 'recharges' | 'refunds' | 'caseRefunds' | 'profit' | 'gst' | 'razorpay'
   | 'users' | 'premium' | 'tools' | 'health' | 'audit' | 'reports' | 'pricing';
 
 const NAV: { group: string; items: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] }[] = [
@@ -53,6 +54,7 @@ const NAV: { group: string; items: { key: TabKey; label: string; icon: React.Com
       { key: 'wallet', label: 'Wallets', icon: Wallet },
       { key: 'recharges', label: 'Recharge requests', icon: Inbox },
       { key: 'refunds', label: 'Refund requests', icon: Undo2 },
+      { key: 'caseRefunds', label: 'Case refunds', icon: Undo2 },
       { key: 'profit', label: 'Profit sharing', icon: PieChart },
       { key: 'gst', label: 'GST & invoices', icon: FileText },
       { key: 'razorpay', label: 'Razorpay', icon: Zap },
@@ -119,6 +121,16 @@ export default function AdminDashboardPage(props: {
   const [searchParamsData, setSearchParamsData] = useState<{ filter?: string; inactiveDays?: string }>({});
   const [mounted, setMounted] = useState(false);
   const [tab, setTab] = useState<TabKey>('overview');
+  const [caseRefundPending, setCaseRefundPending] = useState(0);
+  const refreshCaseRefundCount = useCallback(async () => {
+    const { count } = await supabase.from('case_refund_requests').select('id', { count: 'exact', head: true }).eq('status', 'PENDING');
+    setCaseRefundPending(count || 0);
+  }, []);
+  useEffect(() => {
+    void refreshCaseRefundCount();
+    const t = setInterval(() => void refreshCaseRefundCount(), 60000);
+    return () => clearInterval(t);
+  }, [refreshCaseRefundCount]);
   const { notify, toastView } = useToast();
 
   /* ---------- data ---------- */
@@ -236,16 +248,39 @@ export default function AdminDashboardPage(props: {
   const loadCore = useCallback(async () => {
     setRefreshing(true);
     try {
-      const since24 = new Date(Date.now() - 86400_000).toISOString();
-      const [
-        profilesRes, rechargesRes, ledgerRes, refundsRes, incomesRes, rbacRes, usersRes, onlineRes,
-        rpRes, auditRes, casesRes, errRes, payoutsRes, revenue,
-      ] = await Promise.all([
+      /* WAVE 1 - only what the Overview / Revenue screens need, so the console opens fast on a slow connection. */
+      const [profilesRes, rechargesRes, revenue] = await Promise.all([
         run('profiles', 'Profiles & wallet balances', () =>
           fetchAll((a, b) =>
             supabase.from('profiles').select('id, full_name, email, mobile, user_code, plan_type, wallet_balance').order('id').range(a, b))),
         run('recharges', 'Wallet recharges', () =>
           fetchAll((a, b) => supabase.from('wallet_recharges').select('*').order('created_at', { ascending: false }).order('id', { ascending: false }).range(a, b))),
+        (async () => { await loadFinanceContext(supabase); return fetchRevenueSources(supabase); })(),
+      ]);
+
+      /* revenue sources report as two data sources */
+      record({ key: 'estimates', label: 'Estimates', ok: !revenue.estimates.error, rows: revenue.estimates.data.length, ms: revenue.ms.estimates, error: revenue.estimates.error?.message ?? null, truncated: revenue.estimates.truncated });
+      record({ key: 'services', label: 'Service records', ok: !revenue.services.error, rows: revenue.services.data.length, ms: revenue.ms.services, error: revenue.services.error?.message ?? null, truncated: revenue.services.truncated });
+      if (revenue.estimates.error) reportSupabaseError('Estimates', revenue.estimates.error);
+      if (revenue.services.error) reportSupabaseError('Service records', revenue.services.error);
+
+      /* Keep the previous numbers when a query fails instead of silently showing zero. */
+      if (!profilesRes.error) setWalletProfiles(profilesRes.data || []);
+      if (!rechargesRes.error) setRecharges(rechargesRes.data || []);
+      if (!revenue.estimates.error && !revenue.services.error) {
+        setEstimatesList(revenue.estimates.data);
+        setServiceRecordsList(revenue.services.data);
+        setTxns(buildRevenueTxns(revenue.estimates.data, revenue.services.data));
+      }
+      setLastUpdated(new Date());
+      setLoaded(true);
+
+      /* WAVE 2 - heavier / secondary data, filled in while the screen is already usable. */
+      const since24 = new Date(Date.now() - 86400_000).toISOString();
+      const [
+        ledgerRes, refundsRes, incomesRes, rbacRes, usersRes, onlineRes,
+        rpRes, auditRes, casesRes, errRes, payoutsRes,
+      ] = await Promise.all([
         run('ledger', 'Wallet ledger', () =>
           fetchAll((a, b) => supabase.from('wallet_transactions').select('*').order('created_at', { ascending: false }).order('id', { ascending: false }).range(a, b))),
         run('refunds', 'Refund requests', () =>
@@ -260,18 +295,7 @@ export default function AdminDashboardPage(props: {
         run('cases', 'Monthly case count', () => supabase.rpc('get_monthly_case_count')),
         run('errlog', 'Crash log (24h)', () => supabase.from(ERROR_TABLE).select('severity, resolved').gte('created_at', since24).limit(1000), { tolerateMissing: true }),
         run('payouts', 'Partner payouts', () => supabase.from('shareholder_paytable').select('*'), { tolerateMissing: true }),
-        fetchRevenueSources(supabase),
       ]);
-
-      /* revenue sources report as two data sources */
-      record({ key: 'estimates', label: 'Estimates', ok: !revenue.estimates.error, rows: revenue.estimates.data.length, ms: revenue.ms.estimates, error: revenue.estimates.error?.message ?? null, truncated: revenue.estimates.truncated });
-      record({ key: 'services', label: 'Service records', ok: !revenue.services.error, rows: revenue.services.data.length, ms: revenue.ms.services, error: revenue.services.error?.message ?? null, truncated: revenue.services.truncated });
-      if (revenue.estimates.error) reportSupabaseError('Estimates', revenue.estimates.error);
-      if (revenue.services.error) reportSupabaseError('Service records', revenue.services.error);
-
-      /* Keep the previous numbers when a query fails instead of silently showing zero. */
-      if (!profilesRes.error) setWalletProfiles(profilesRes.data || []);
-      if (!rechargesRes.error) setRecharges(rechargesRes.data || []);
       setLedgerOk(!ledgerRes.error);
       if (!ledgerRes.error) setLedger(ledgerRes.data || []);
       if (!refundsRes.error) setRefundRequests(refundsRes.data || []);
@@ -286,15 +310,9 @@ export default function AdminDashboardPage(props: {
       }
       if (!usersRes.error) setTotalUsers(Number(usersRes.data ?? 0));
       if (!onlineRes.error) { setOnlineCount(onlineRes.count ?? 0); setQueryLatency(onlineRes.ms); }
-      if (!rpRes.error) setRazorpayTransactions(rpRes.data || []);
+      if (!rpRes.error) setRazorpayTransactions((rpRes.data || []).filter((t: any) => !isRefundedRef({ ref_no: t.ref_no ?? t.reference_no ?? t.receipt ?? t.reference_id })));
       if (!auditRes.error) setAuditLogs(auditRes.data || []);
       if (!casesRes.error) setMonthlyCases(casesRes.data || []);
-
-      if (!revenue.estimates.error && !revenue.services.error) {
-        setEstimatesList(revenue.estimates.data);
-        setServiceRecordsList(revenue.services.data);
-        setTxns(buildRevenueTxns(revenue.estimates.data, revenue.services.data));
-      }
 
       /* error-log summary for the nav badge / overview (full view lives in System health) */
       const errRows: any[] = errRes.error ? [] : errRes.data || [];
@@ -306,8 +324,6 @@ export default function AdminDashboardPage(props: {
         setupNeeded: !!errRes.missing,
       }));
 
-      setLastUpdated(new Date());
-      setLoaded(true);
     } finally {
       setRefreshing(false);
     }
@@ -524,6 +540,7 @@ export default function AdminDashboardPage(props: {
   const badges: Partial<Record<TabKey, { n: number; tone: 'warning' | 'negative' }>> = {};
   if (rechargeStats.pendingN) badges.recharges = { n: rechargeStats.pendingN, tone: 'warning' };
   if (pendingRefundCount) badges.refunds = { n: pendingRefundCount, tone: 'warning' };
+  if (caseRefundPending) badges.caseRefunds = { n: caseRefundPending, tone: 'warning' };
   if (health && (health.critical24h > 0 || health.failedSources > 0)) badges.health = { n: health.critical24h + health.failedSources, tone: 'negative' };
   else if (health && health.open24h > 0) badges.health = { n: health.open24h, tone: 'warning' };
 
@@ -593,6 +610,8 @@ export default function AdminDashboardPage(props: {
             <RechargeRequestsTable requests={recharges} busyId={busyRechargeId} onApprove={approveRecharge} onReject={rejectRecharge} onRevoke={revokeRecharge} />
           </div>
         );
+      case 'caseRefunds':
+        return <AdminCaseRefundsWidget onChanged={() => void refreshCaseRefundCount()} />;
       case 'refunds':
         return <AdminRefundRequestsWidget refundRequests={refundRequests} onUpdate={() => void loadCore()} />;
       case 'profit':

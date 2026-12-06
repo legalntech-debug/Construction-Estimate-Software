@@ -272,7 +272,7 @@ export default function SubdivisionPlanInput() {
       setBoundaryWest(d.boundaries?.west || "");
       if (d.subdivisionConfig) setSubdivisionConfig({ ...DEFAULT_SUBDIVISION_CONFIG, ...d.subdivisionConfig });
     } catch (e) {
-      console.error("[SUBDIVISION] could not restore the form:", e);
+      
     }
   }, []);
 
@@ -344,7 +344,7 @@ export default function SubdivisionPlanInput() {
       localStorage.setItem(DRAFT_KEY, JSON.stringify(payload.inputDraft));
       router.push("/subdivision-plan-preview");
     } catch (error) {
-      console.error("Subdivision plan generation failed:", error);
+      
       alert("Plan generation failed.");
     }
   };

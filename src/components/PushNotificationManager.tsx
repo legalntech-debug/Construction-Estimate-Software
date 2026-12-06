@@ -31,7 +31,7 @@ export default function PushNotificationManager() {
         setIsSubscribed(true);
       }
     } catch (error) {
-      console.error('Service Worker registration failed:', error);
+      
     }
   }
 
@@ -63,7 +63,7 @@ export default function PushNotificationManager() {
       setIsSubscribed(true);
       alert('Notifications enabled successfully!');
     } catch (error: any) {
-      console.error('Failed to subscribe the user: ', error);
+      
       alert('Failed to subscribe: ' + (error.message || error));
     }
   }

@@ -741,16 +741,6 @@ export default function CadFloorPlansView({
   // =========================================================================
   const stairDecision = decideStairFace(processedFloors, floorData as any, floorRooms as any, stairFloorHeightFt);
 
-  if (stairDecision && typeof console !== "undefined") {
-    const k = `stair-decision-${stairDecision.face}-${stairDecision.summary}`;
-    if (!cadStairDebugCache.has(k)) {
-      cadStairDebugCache.add(k);
-      const shape = stairDecision.face === "LEFT" || stairDecision.face === "RIGHT" ? "C-SHAPE (side entry)" : "U-SHAPE (front entry)";
-      (stairDecision.allOk ? (() => {}) : (() => {}))(
-        `[STAIR DECISION] ${shape} face=${stairDecision.face} allFloorsOk=${stairDecision.allOk}`, stairDecision.summary
-      );
-    }
-  }
 
   return (
     <g>

@@ -21,3 +21,4 @@ Verification tool: node check_all.js <src> (syntax + import resolution).
 - v9: ledger shows case refund details; supabase_auto_refund.sql (auto refund DUPLICATE/INCOMPLETE, called by wallet-ledger on open). Run order: case_refund.sql then auto_refund.sql.
 - v10: fixed build error from console removal (roomPlanner.ts console muting removed).
 - v11: lib/caseHandoff.ts + app/components/CaseHandoffButtons.tsx (plan preview 'Make Estimate', estimate previews 'Make Construction Plan'); ClientDetailsSection now like New Construction (AUTO fee hidden, client/rep behind eye toggle).
+- v12: removed stair debug console block in CadFloorPlansView (type error on Vercel).

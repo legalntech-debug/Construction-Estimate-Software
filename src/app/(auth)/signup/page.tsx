@@ -687,7 +687,7 @@ function SignupContent() {
                 <p className="text-slate-600">
                   If you encounter any technical issues, platform errors, or require clarification regarding your wallet balance or account status, please contact our Administrator Support Team at:
                 </p>
-                <p className="font-bold text-blue-900">Helpline / WhatsApp: 7987561396</p>
+                <p className="font-bold text-blue-900">Helpline / WhatsApp: 8249169703</p>
               </div>
             </div>
 

@@ -226,7 +226,7 @@ export default function ApprovalNotificationBell() {
     const partnerMobile = targetPartner?.profiles?.mobile;
 
     const MANAGEMENT_CONTACTS = {
-      admin: '917987561396',
+      admin: '918249169703',
       coPartner: '918249169703',
       ceo: '918103804355',
     };
@@ -300,7 +300,7 @@ Your account registration has been received. We need to verify a few details bef
 ❓ *"CALL"* — Please call me for verification.
 
 ━━━━━━━━━━━━━━━━━━
-📞 Helpline: 7987561396
+📞 Helpline: 8249169703
 📧 Email: legalntech@gmail.com
 
 ⏱️ Kindly reply within 24 hours.

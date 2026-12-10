@@ -1,3 +1,4 @@
+import DocumentScanner from "@/components/DocumentScanner";
 import React, { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
 
@@ -270,6 +271,15 @@ export default function ClientDetailsSection({
 
       {/* CUSTOMER NAME & PROPERTY ADDRESS */}
       <div className="mb-4 space-y-3 md:space-y-4">
+        <div className="flex justify-end">
+          <DocumentScanner
+            label="📄 SCAN DEED / KHASRA"
+            onScanComplete={({ customerName: cn, propertyAddress: pa }) => {
+              if (cn) setCustomerName(cn);
+              if (pa) setPropertyAddress(pa);
+            }}
+          />
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-1 md:gap-4">
           <label className="col-span-1 md:col-span-3 font-bold text-[11pt] md:text-[12pt] border border-black p-2 bg-gray-100">
             CUSTOMER NAME

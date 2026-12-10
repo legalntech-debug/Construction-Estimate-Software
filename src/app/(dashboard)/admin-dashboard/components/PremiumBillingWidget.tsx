@@ -278,7 +278,7 @@ export default function PremiumBillingWidget() {
                   <div className="text-[10px] sm:text-[12px] text-right font-bold text-slate-700">
                     <p>ADDRESS GROUND FLOOR, BUILDING NO. 180/5,</p>
                     <p>MEGHDOOT NAGAR, INDORE</p>
-                    <p>CONTACT NO. 79875-61396</p>
+                    <p>CONTACT NO. 82491-69703</p>
                     <p>Gmail: legalntech@gmail.com</p>
                   </div>
                 </div>

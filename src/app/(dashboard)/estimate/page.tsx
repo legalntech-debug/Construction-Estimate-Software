@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import DocumentScanner from "@/components/DocumentScanner";
 import { isRealRef, isNameAddressChangeMajor } from "@/lib/estimateRules";
 
 // localStorage keys that carry the estimate between the input form and the preview page
@@ -506,21 +507,13 @@ export default function EstimatePage() {
       <div className="flex flex-col sm:flex-row justify-between items-center border-2 border-black bg-gray-100 p-3 mb-4 gap-2">
         <div className="hidden sm:block w-24"></div>
         <h1 className="text-xl sm:text-2xl font-bold text-center flex-1">CONSTRUCTION ESTIMATE INPUT FORM</h1>
-        <div>
-          <label className="bg-black text-white px-3 py-1.5 font-bold text-xs sm:text-base uppercase cursor-pointer hover:bg-gray-800 flex items-center gap-1 shadow">
-            📁 UPLOAD DOC / AI SCAN
-            <input 
-              type="file" 
-              className="hidden" 
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  alert(`Document "${file.name}" uploaded successfully!`);
-                }
-              }} 
-            />
-          </label>
-        </div>
+        <DocumentScanner
+          onScanComplete={({ customerName: cn, propertyAddress: pa, plotArea: pl }) => {
+            if (cn) setCustomerName(cn);
+            if (pa) setPropertyAddress(pa);
+            if (pl) handlePlotAreaChange(pl);
+          }}
+        />
       </div>
       
       <style>{`

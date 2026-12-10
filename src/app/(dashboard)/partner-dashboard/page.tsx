@@ -69,7 +69,7 @@ export default function PartnerDashboardPage() {
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
 
   const MANAGEMENT_CONTACTS = {
-    admin: "917987561396",
+    admin: "918249169703",
     coPartner: "918249169703",
     ceo: "918103804355"
   };

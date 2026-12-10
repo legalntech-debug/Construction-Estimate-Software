@@ -753,7 +753,7 @@ export default function CertificatePreviewPage() {
         prefill: {
           name: estimate?.customer_name || "Client",
           email: user?.email || "legalntech@gmail.com",
-          contact: user?.phone || "7987561396",
+          contact: user?.phone || "8249169703",
         },
         notes: {
           case_type: "Construction Certificate",
@@ -1212,7 +1212,7 @@ export default function CertificatePreviewPage() {
                     <>
                       <p>203, MAYUR COMPLEX, 49 SUTAR GALI,</p>
         <p>JAIL ROAD, INDORE (M.P)</p>
-        <p>CONTACT NO. 8103804355 / 79875-61396 </p>
+        <p>CONTACT NO. 8103804355 / 82491-69703 </p>
         <p>Gmail: legalntech@gmail.com</p>
                     </>
                   )}

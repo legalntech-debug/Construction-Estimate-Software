@@ -24,7 +24,7 @@ export default function RechargeModal({
   userData,
   onRechargeSubmitted,
   upiId = '9669562719-3@axl',
-  helplineNo = '7987561396',
+  helplineNo = '8249169703',
   requiredAmount,
   serviceName,
   currentBalance

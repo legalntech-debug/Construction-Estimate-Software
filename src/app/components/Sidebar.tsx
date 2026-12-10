@@ -437,6 +437,11 @@ export default function Sidebar({ onClose }: SidebarProps) {
               📊 {!collapsed && <span className="ml-2">Admin Dashboard</span>}
             </Link>
           )}
+          {isAdmin && (
+            <Link href="/admin/scan-accuracy" onClick={onClose} className={`flex items-center px-4 py-2 hover:bg-blue-800 rounded text-amber-300 ${pathname === '/admin/scan-accuracy' ? 'bg-blue-800 text-white' : ''}`}>
+              🎯 {!collapsed && <span className="ml-2">Scan Accuracy</span>}
+            </Link>
+          )}
         </nav>
       </div>
 

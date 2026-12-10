@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import DocumentScanner from "@/components/DocumentScanner";
 
 // Persisted renovation form data is cleared automatically when the user leaves the form flow
 const RENOVATION_STORAGE_KEYS = ["RenovationEstimatePreview", "renovationEstimatePreview", "renovationEstimateData"];
@@ -490,21 +491,13 @@ export default function RenovationEstimatePage() {
         <h1 className="text-xl sm:text-2xl font-bold text-center flex-1">
           {caseType === "RENOVATION" ? "RENOVATION ESTIMATE INPUT FORM" : "CONSTRUCTION ESTIMATE INPUT FORM"}
         </h1>
-        <div>
-          <label className="bg-black text-white px-3 py-1.5 font-bold text-xs sm:text-base uppercase cursor-pointer hover:bg-gray-800 flex items-center gap-1 shadow">
-            📁 UPLOAD DOC / AI SCAN
-            <input
-              type="file"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  alert(`Document "${file.name}" uploaded successfully! (AI Auto-Extraction will be connected here soon.)`);
-                }
-              }}
-            />
-          </label>
-        </div>
+        <DocumentScanner
+          onScanComplete={({ customerName: cn, propertyAddress: pa, plotArea: pl }) => {
+            if (cn) setCustomerName(cn);
+            if (pa) setPropertyAddress(pa);
+            if (pl) handlePlotAreaChange(pl);
+          }}
+        />
       </div>
 
       {/* Top Fields Grid */}

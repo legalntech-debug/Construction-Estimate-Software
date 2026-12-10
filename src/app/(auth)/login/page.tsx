@@ -421,7 +421,7 @@ export default function LoginPage() {
                 <p className="text-slate-400">
                   If you encounter any technical issues, platform errors, or require clarification regarding your wallet balance or account status, please contact our Administrator Support Team at:
                 </p>
-                <p className="font-bold text-yellow-400">Helpline / WhatsApp: 7987561396</p>
+                <p className="font-bold text-yellow-400">Helpline / WhatsApp: 8249169703</p>
               </div>
             </div>
 

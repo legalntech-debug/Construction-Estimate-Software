@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabase";
 import { getItemRate } from "@/lib/pricing";
 import PaymentMethodModal from "@/components/PaymentMethodModal";
 import { walletPaymentResponse } from "@/lib/walletPay";
+import DocumentScanner from "@/components/DocumentScanner";
 import { resolveKeepStatus } from "@/lib/keepFeeStatus";
 // ✅ NEW: State-wise DB pricing
 import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";
@@ -1203,6 +1204,39 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
               handleChange={handleChange} 
               setFormData={setFormData} 
             />
+          </div>
+          <div className="col-span-1 flex flex-wrap items-center gap-2 bg-blue-50 border border-blue-200 rounded-lg p-2">
+            <DocumentScanner
+              label="📄 SCAN DEED / KHASRA & FILL"
+              className="cursor-pointer bg-blue-700 text-white px-3 py-2 text-xs font-bold rounded hover:bg-blue-800 disabled:opacity-60"
+              onScanComplete={(d) => {
+                const local = ["HINDI", "MARATHI"].includes(String(formData.outputLanguage || "").toUpperCase());
+                const name = (local ? d.customerNameLocal : d.customerName) || d.customerName;
+                const addr = (local ? d.propertyAddressLocal : d.propertyAddress) || d.propertyAddress;
+                const isFlat = String(formData.propertyType || "").toUpperCase() === "FLAT";
+                setFormData((prev: any) => {
+                  const buyers = Array.isArray(prev.buyers) && prev.buyers.length ? [...prev.buyers] : [{ name: "", details: "" }];
+                  if (name) buyers[0] = { ...buyers[0], name };
+                  return {
+                    ...prev,
+                    buyers,
+                    propertyAddress: addr || prev.propertyAddress,
+                    ...(d.plotArea && !isFlat ? { plotArea: d.plotArea, plotAreaUnit: "Sq. Ft." } : {}),
+                    ...(() => {
+                      const b = (local ? d.boundariesLocal : d.boundaries) || d.boundaries;
+                      if (!b) return {};
+                      return {
+                        ...(b.east ? { boundaryEast: b.east } : {}),
+                        ...(b.west ? { boundaryWest: b.west } : {}),
+                        ...(b.north ? { boundaryNorth: b.north } : {}),
+                        ...(b.south ? { boundarySouth: b.south } : {}),
+                      };
+                    })(),
+                  };
+                });
+              }}
+            />
+            <span className="text-[11px] text-blue-900">Upload deed / khasra (PDF or photo) — buyer, property address &amp; area are read for free; you confirm before it fills.</span>
           </div>
           <div className="col-span-1">
             <Section2Parties formData={formData} setFormData={setFormData} />

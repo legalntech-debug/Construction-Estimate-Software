@@ -2231,7 +2231,7 @@ export default function RemainingWorkEstimatePreviewPage() {
               <>
                 <p>203, MAYUR COMPLEX, 49 SUTAR GALI,</p>
         <p>JAIL ROAD, INDORE (M.P)</p>
-        <p>CONTACT NO. 8103804355 / 79875-61396 </p>
+        <p>CONTACT NO. 8103804355 / 82491-69703 </p>
         <p>Gmail: legalntech@gmail.com</p>
               </>
             )}

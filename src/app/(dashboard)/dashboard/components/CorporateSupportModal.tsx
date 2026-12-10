@@ -18,8 +18,8 @@ const SUPPORT_CONTACTS = {
   admin: {
     name: 'Administrator',
     role: 'Primary Admin',
-    phone: '917987561396',
-    displayPhone: '+91 79875 61396',
+    phone: '918249169703',
+    displayPhone: '+91 82491 69703',
     description: 'For account approval, wallet recharge & general queries'
   },
   coPartner: {

@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import jsPDF from 'jspdf';
@@ -9,6 +9,8 @@ import QRCode from 'qrcode';
 import { useStateWiseOffer } from './components/useStateWiseOffer';
 import OfferPopup from './components/OfferPopup';
 import GuestEstimateModal from './components/GuestEstimateModal';
+
+const PAGE_SIZE = 50;
 
 export default function VerifyEstimate() {
   const [filterRefNo, setFilterRefNo] = useState('');
@@ -55,8 +57,7 @@ export default function VerifyEstimate() {
       setUrlRef(ref);
     }
     if (caseParam) setFilterCaseType(caseParam.toUpperCase());
-
-    handleSearch();
+    // the search itself is started by the debounce effect below (once, immediately on first load)
   }, []);
 
   useEffect(() => {
@@ -76,126 +77,128 @@ export default function VerifyEstimate() {
   }, [youtubeVideos.length, showYoutubeBanner]);
 
   useEffect(() => {
+    // first load: no waiting. typing in a filter: wait 400 ms so every key press does not hit the database
+    const delay = firstSearch.current ? 0 : 400;
+    firstSearch.current = false;
     const delayDebounceFn = setTimeout(() => {
-      handleSearch();
-    }, 500);
+      handleSearch(PAGE_SIZE);
+    }, delay);
     return () => clearTimeout(delayDebounceFn);
   }, [filterRefNo, filterCustomer, filterCaseType]);
 
-  const handleSearch = async () => {
+  const firstSearch = useRef(true);
+  const searchSeq = useRef(0);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [totalMatches, setTotalMatches] = useState(0);
+
+  // The list only needs a few small columns. The heavy snapshot JSON of a record is fetched ONLY when its
+  // "VIEW" button is pressed (see openViewer), so the table opens fast however many records exist.
+  const handleSearch = async (rows: number = PAGE_SIZE) => {
+    const seq = ++searchSeq.current;
     setLoading(true);
+    setLimit(rows);
     try {
-      let estimatesQuery = supabase
-        .from('estimates')
-        .select('id, ref_no, created_at, customer_name, property_address, plot_area, total_builtup_area, total_construction_cost, estimate_snapshot, rate_per_sqft, estimate_type');
+      const wantEst = filterCaseType === 'ALL' || filterCaseType === 'ESTIMATE';
+      const wantSrv = filterCaseType !== 'ESTIMATE';
 
-      if (filterRefNo) estimatesQuery = estimatesQuery.ilike('ref_no', `%${filterRefNo}%`);
-      if (filterCustomer) estimatesQuery = estimatesQuery.ilike('customer_name', `%${filterCustomer}%`);
+      const estFilters = (q: any) => {
+        if (filterRefNo) q = q.ilike('ref_no', `%${filterRefNo}%`);
+        if (filterCustomer) q = q.ilike('customer_name', `%${filterCustomer}%`);
+        return q;
+      };
+      const srvFilters = (q: any) => {
+        if (filterRefNo) q = q.ilike('ref_no', `%${filterRefNo}%`);
+        if (filterCustomer) q = q.or(`customer_name.ilike.%${filterCustomer}%,client_name.ilike.%${filterCustomer}%,representative.ilike.%${filterCustomer}%`);
+        return q;
+      };
+      const countEst = () => estFilters(supabase.from('estimates').select('ref_no', { count: 'exact', head: true }));
+      const countSrv = (type?: string) => {
+        let q = srvFilters(supabase.from('service_records').select('ref_no', { count: 'exact', head: true }));
+        if (type) q = q.eq('case_type', type);
+        return q;
+      };
+      const SPECIAL = ['CONSTRUCTION_PLAN', 'DEED_DRAFT', 'SUB_DIVISION_LAYOUT', 'LOCATION_PLAN', 'KEY_PLAN', 'MAP'];
 
-      let serviceQuery = supabase
-        .from('service_records')
-        .select('ref_no, created_at, customer_name, client_name, representative, property_address, plot_area, plot_area_unit, total_builtup_area, case_type, floor_details, form_snapshot, state_name, city_district, plot_shape, road_side, ground_coverage, boundary_east, boundary_west, boundary_north, boundary_south, deed_type, output_language, property_type, status');
+      // every request below runs at the same time
+      const estList = wantEst
+        ? estFilters(supabase.from('estimates').select('id, ref_no, created_at, customer_name, property_address, plot_area, total_builtup_area, total_construction_cost, rate_per_sqft')).order('created_at', { ascending: false }).limit(rows)
+        : null;
+      let srvQ = wantSrv
+        ? srvFilters(supabase.from('service_records').select('ref_no, created_at, customer_name, client_name, representative, property_address, plot_area, plot_area_unit, total_builtup_area, case_type, rate_per_sqft, gateway_fee, user_payment, payment_status, platform_payment_status'))
+        : null;
+      if (srvQ && filterCaseType !== 'ALL') srvQ = srvQ.eq('case_type', filterCaseType);
+      const srvList = srvQ ? srvQ.order('created_at', { ascending: false }).limit(rows) : null;
 
-      if (filterRefNo) serviceQuery = serviceQuery.ilike('ref_no', `%${filterRefNo}%`);
-      if (filterCustomer) {
-        serviceQuery = serviceQuery.or(
-          `customer_name.ilike.%${filterCustomer}%,client_name.ilike.%${filterCustomer}%,representative.ilike.%${filterCustomer}%`
-        );
-      }
-
-      const [estRes, srvRes] = await Promise.all([
-        estimatesQuery.order('created_at', { ascending: false }),
-        serviceQuery.order('created_at', { ascending: false }),
+      const [estRes, srvRes, rr, cEst, cSrvAll, ...cTypes] = await Promise.all([
+        estList ?? Promise.resolve({ data: [] }),
+        srvList ?? Promise.resolve({ data: [] }),
+        Promise.resolve(supabase.rpc('refunded_refs')).then((r: any) => r, () => ({ data: null })),
+        countEst(),
+        countSrv(),
+        ...SPECIAL.map((t) => countSrv(t)),
       ]);
+      if (seq !== searchSeq.current) return; // a newer search already started
 
       // cases whose payment was refunded must not appear in public verification
-      let refunded = new Set<string>();
-      try {
-        const { data: rr } = await supabase.rpc('refunded_refs');
-        if (Array.isArray(rr)) refunded = new Set(rr.map((x: string) => String(x).toLowerCase()));
-      } catch { /* function not installed yet -> show everything */ }
+      const refunded = new Set<string>(Array.isArray((rr as any)?.data) ? (rr as any).data.map((x: string) => String(x).toLowerCase()) : []);
       const notRefunded = (r: any) => !refunded.has(String(r?.ref_no || '').trim().toLowerCase());
-      estRes.data = (estRes.data || []).filter(notRefunded);
-      srvRes.data = (srvRes.data || []).filter(notRefunded);
 
-      const normalizedEstimates = (estRes.data || []).map((item: any) => {
-        const snapshot = item.estimate_snapshot || {};
-        return {
-          _source: 'ESTIMATE',
-          _key: `est-${item.id}`,
-          ref_no: item.ref_no,
-          created_at: item.created_at,
-          customer_name: item.customer_name,
-          property_address: item.property_address,
-          plot_area: item.plot_area || snapshot.plot_area,
-          total_builtup_area: item.total_builtup_area,
-          rate_per_sqft: item.rate_per_sqft || snapshot.rate_per_sqft,
-          amount: item.total_construction_cost,
-          case_type: 'ESTIMATE',
-          payment_status: 'paid',
-          estimate_snapshot: item.estimate_snapshot,
-          raw: item,
-        };
-      });
+      const normalizedEstimates = ((estRes as any).data || []).filter(notRefunded).map((item: any) => ({
+        _source: 'ESTIMATE',
+        _key: `est-${item.id}`,
+        ref_no: item.ref_no,
+        created_at: item.created_at,
+        customer_name: item.customer_name,
+        property_address: item.property_address,
+        plot_area: item.plot_area,
+        total_builtup_area: item.total_builtup_area,
+        rate_per_sqft: item.rate_per_sqft,
+        amount: item.total_construction_cost,
+        case_type: 'ESTIMATE',
+        payment_status: 'paid',
+      }));
 
-      const normalizedServices = (srvRes.data || []).map((item: any) => {
-        const snapshot = item.form_snapshot || {};
-        const resolvedCustomerName =
-          item.customer_name || item.client_name || item.representative || 'N/A';
-        const resolvedAmount = Number(item.gateway_fee || 0) || Number(item.user_payment || 0) || 0;
+      const normalizedServices = ((srvRes as any).data || []).filter(notRefunded).map((item: any) => ({
+        _source: 'SERVICE',
+        _key: `srv-${item.ref_no}`,
+        ref_no: item.ref_no,
+        created_at: item.created_at,
+        customer_name: item.customer_name || item.client_name || item.representative || 'N/A',
+        property_address: item.property_address,
+        plot_area: item.plot_area,
+        plot_area_unit: item.plot_area_unit || 'SQFT',
+        total_builtup_area: item.total_builtup_area,
+        rate_per_sqft: item.rate_per_sqft,
+        amount: Number(item.gateway_fee || 0) || Number(item.user_payment || 0) || 0,
+        case_type: item.case_type || 'MAP',
+        payment_status: item.payment_status || 'pending',
+        platform_payment_status: item.platform_payment_status,
+      }));
 
-        return {
-          _source: 'SERVICE',
-          _key: `srv-${item.ref_no}`,
-          ref_no: item.ref_no,
-          created_at: item.created_at,
-          customer_name: resolvedCustomerName,
-          property_address: item.property_address,
-          plot_area: item.plot_area || snapshot.plotArea,
-          plot_area_unit: item.plot_area_unit || 'SQFT',
-          total_builtup_area: item.total_builtup_area,
-          rate_per_sqft: item.rate_per_sqft,
-          amount: resolvedAmount,
-          case_type: item.case_type || 'MAP',
-          payment_status: item.payment_status || 'pending',
-          platform_payment_status: item.platform_payment_status,
-          service_record: item,
-          raw: item,
-        };
-      });
+      const merged = [...normalizedEstimates, ...normalizedServices]
+        .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+        .slice(0, rows);
 
-      let merged = [...normalizedEstimates, ...normalizedServices].sort(
-        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
-      );
-
-      const allRecords = [...merged];
+      const nEst = (cEst as any).count || 0;
+      const nSrv = (cSrvAll as any).count || 0;
+      const byType = (i: number) => (cTypes[i] as any)?.count || 0;
+      const special = SPECIAL.map((_, i) => byType(i));
       setCounts({
-        total: allRecords.length,
-        estimate: allRecords.filter((r) => r._source === 'ESTIMATE').length,
-        constructionPlan: allRecords.filter((r) => r.case_type === 'CONSTRUCTION_PLAN').length,
-        deedDraft: allRecords.filter((r) => r.case_type === 'DEED_DRAFT').length,
-        subDivisionLayout: allRecords.filter((r) => r.case_type === 'SUB_DIVISION_LAYOUT').length,
-        locationPlan: allRecords.filter((r) => r.case_type === 'LOCATION_PLAN').length,
-        keyPlan: allRecords.filter((r) => r.case_type === 'KEY_PLAN').length,
-        other: allRecords.filter(
-          (r) =>
-            r._source !== 'ESTIMATE' &&
-            !['CONSTRUCTION_PLAN', 'DEED_DRAFT', 'SUB_DIVISION_LAYOUT', 'LOCATION_PLAN', 'KEY_PLAN', 'MAP'].includes(r.case_type)
-        ).length,
+        total: nEst + nSrv,
+        estimate: nEst,
+        constructionPlan: byType(0),
+        deedDraft: byType(1),
+        subDivisionLayout: byType(2),
+        locationPlan: byType(3),
+        keyPlan: byType(4), // byType(5) = MAP (not shown as its own card)
+        other: Math.max(0, nSrv - special.reduce((a, b) => a + b, 0)),
       });
-
-      if (filterCaseType === 'ESTIMATE') {
-        merged = merged.filter((r) => r._source === 'ESTIMATE');
-      } else if (filterCaseType !== 'ALL') {
-        merged = merged.filter((r) => r.case_type === filterCaseType);
-      }
-
+      setTotalMatches(filterCaseType === 'ESTIMATE' ? nEst : filterCaseType === 'ALL' ? nEst + nSrv : nSrv);
       setResults(merged);
     } catch (err) {
-      
-      setResults([]);
+      if (seq === searchSeq.current) setResults([]);
     } finally {
-      setLoading(false);
+      if (seq === searchSeq.current) setLoading(false);
     }
   };
 
@@ -212,7 +215,8 @@ export default function VerifyEstimate() {
     }
   };
 
-  const downloadPDF = async (item: any) => {
+  // builds the verification report in memory. It is NEVER saved to disk from this page: openViewer() shows it view-only.
+  const buildPDF = async (item: any) => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const isService = item._source === 'SERVICE';
     const snapshot = isService ? (item.service_record?.form_snapshot || {}) : (item.estimate_snapshot || {});
@@ -245,7 +249,7 @@ export default function VerifyEstimate() {
     doc.setFontSize(7.5);
     doc.setTextColor(80, 80, 80);
     doc.text('203, MAYUR COMPLEX, 49 SUTAR GALI, JAIL ROAD, INDORE (M.P)', 105, 29, { align: 'center' });
-    doc.text('Contact: 8103804355 / 79875-61396 | Email: legalntech@gmail.com', 105, 33, { align: 'center' });
+    doc.text('Contact: 8103804355 / 82491-69703 | Email: legalntech@gmail.com', 105, 33, { align: 'center' });
 
     doc.setDrawColor(20, 48, 114);
     doc.setLineWidth(0.6);
@@ -581,9 +585,69 @@ export default function VerifyEstimate() {
       
     }
 
-    const fileName = `${item.case_type || 'Report'}_${item.ref_no || 'report'}.pdf`;
-    doc.save(fileName);
+    return doc;
   };
+
+  /* ---------- VIEW-ONLY document window ---------- */
+  const [viewer, setViewer] = useState<{ title: string; pages: string[]; loading: boolean; error: string } | null>(null);
+
+  // the list holds only light columns; the heavy snapshot of ONE record is read when it is opened
+  const loadFullRecord = async (item: any) => {
+    if (item._source === 'ESTIMATE') {
+      const { data } = await supabase
+        .from('estimates')
+        .select('id, ref_no, created_at, customer_name, property_address, plot_area, total_builtup_area, total_construction_cost, estimate_snapshot, rate_per_sqft, estimate_type')
+        .eq('ref_no', item.ref_no)
+        .maybeSingle();
+      return { ...item, estimate_snapshot: data?.estimate_snapshot || {}, raw: data || item };
+    }
+    const { data } = await supabase
+      .from('service_records')
+      .select('ref_no, created_at, customer_name, client_name, representative, property_address, plot_area, plot_area_unit, total_builtup_area, case_type, floor_details, form_snapshot, state_name, city_district, plot_shape, road_side, ground_coverage, boundary_east, boundary_west, boundary_north, boundary_south, deed_type, output_language, property_type, status')
+      .eq('ref_no', item.ref_no)
+      .maybeSingle();
+    return { ...item, service_record: data || {}, raw: data || item };
+  };
+
+  const openViewer = async (item: any) => {
+    setViewer({ title: `${item.case_type || 'DOCUMENT'} — ${item.ref_no || ''}`, pages: [], loading: true, error: '' });
+    try {
+      const full = await loadFullRecord(item);
+      const doc = await buildPDF(full);
+      const buf = doc.output('arraybuffer');
+      const pdfjs: any = await import('pdfjs-dist');
+      if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+        pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+      }
+      const pdf = await pdfjs.getDocument({ data: buf }).promise;
+      const pages: string[] = [];
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const viewport = page.getViewport({ scale: 1.7 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas');
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        pages.push(canvas.toDataURL('image/jpeg', 0.85)); // pictures only: no text to copy, no PDF file to save
+      }
+      setViewer((v) => (v ? { ...v, pages, loading: false } : v));
+    } catch {
+      setViewer((v) => (v ? { ...v, loading: false, error: 'Document could not be opened. Please try again.' } : v));
+    }
+  };
+
+  useEffect(() => {
+    if (!viewer) return;
+    // no save / print / copy shortcuts while the document is open
+    const block = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && ['s', 'p', 'c', 'u'].includes(e.key.toLowerCase())) e.preventDefault();
+      if (e.key === 'Escape') setViewer(null);
+    };
+    window.addEventListener('keydown', block);
+    return () => window.removeEventListener('keydown', block);
+  }, [viewer]);
 
   return (
     <div className="min-h-screen bg-gray-50 font-sans flex flex-col scroll-smooth">
@@ -915,7 +979,7 @@ export default function VerifyEstimate() {
               <li>• Very Attractive Price</li>
               <li>• Pan India Service</li>
               <li>• Secure Client Gateway</li>
-              <li>• Instant PDF Reports</li>
+              <li>• Instant Document View</li>
             </ul>
           </div>
         </div>
@@ -1086,10 +1150,10 @@ export default function VerifyEstimate() {
                           </td>
                           <td className="border p-2 sm:p-3">
                             <button
-                              onClick={() => downloadPDF(item)}
+                              onClick={() => openViewer(item)}
                               className="bg-gradient-to-r from-green-600 to-green-700 text-white px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg text-[10px] sm:text-xs font-bold hover:from-green-700 hover:to-green-800 cursor-pointer active:scale-95 transition-all shadow-md whitespace-nowrap"
                             >
-                              PDF
+                              VIEW
                             </button>
                           </td>
                         </tr>
@@ -1105,6 +1169,20 @@ export default function VerifyEstimate() {
                 </tbody>
               </table>
             </div>
+            {results.length > 0 && (
+              <div className="flex flex-col items-center gap-2 py-3 text-xs text-gray-600">
+                <span>Showing {results.length} of {totalMatches} records</span>
+                {results.length < totalMatches && (
+                  <button
+                    onClick={() => handleSearch(limit + PAGE_SIZE)}
+                    disabled={loading}
+                    className="bg-blue-900 text-white px-5 py-2 rounded-lg font-bold hover:bg-blue-800 disabled:opacity-60"
+                  >
+                    {loading ? 'Loading…' : 'Load more'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -1202,10 +1280,9 @@ export default function VerifyEstimate() {
                   3
                 </div>
                 <div>
-                  <h4 className="font-bold text-blue-900 text-sm sm:text-base mb-1">Download PDF Report</h4>
+                  <h4 className="font-bold text-blue-900 text-sm sm:text-base mb-1">View Verified Document</h4>
                   <p className="text-xs sm:text-sm text-gray-600 leading-relaxed">
-                    Click the green <strong>PDF</strong> button next to any record. A complete verification report with customer details, floor-wise area breakup, boundaries, and payment info downloads instantly.
-                  </p>
+                    Click the green <strong>VIEW</strong> button next to any record. A window opens showing the verified document with customer details, floor-wise area breakup, boundaries and payment info. It can be viewed only; downloading and printing are not available.</p>
                 </div>
               </div>
 
@@ -1356,7 +1433,7 @@ export default function VerifyEstimate() {
                 <svg className="w-4 h-4 sm:w-5 sm:h-5 text-blue-400 mt-0.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z"></path></svg>
                 <div>
                   <p className="font-semibold text-white">Helpline:</p>
-                  <p>8103804355 / 79875-61396</p>
+                  <p>8103804355 / 82491-69703</p>
                 </div>
               </li>
               <li className="flex items-start gap-2 sm:gap-3">
@@ -1396,6 +1473,39 @@ export default function VerifyEstimate() {
           overflow: hidden;
         }
       `}</style>
+
+      {viewer && (
+        <div className="vw-root fixed inset-0 z-[10000] bg-black/70 flex items-center justify-center p-2 sm:p-6" onContextMenu={(e) => e.preventDefault()}>
+          <style>{`@media print { .vw-root { display: none !important; } } .vw-noselect { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }`}</style>
+          <div className="bg-white w-full max-w-4xl h-full max-h-[94vh] rounded-xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3 bg-blue-900 text-white">
+              <div className="min-w-0">
+                <div className="font-bold text-sm truncate">{viewer.title}</div>
+                <div className="text-[10px] text-blue-200">View only • verified record of Legal n Tech</div>
+              </div>
+              <button onClick={() => setViewer(null)} className="text-2xl leading-none px-2" aria-label="Close">×</button>
+            </div>
+            <div className="flex-1 overflow-auto bg-gray-200 p-2 sm:p-4 vw-noselect">
+              {viewer.loading && <div className="text-center text-sm text-gray-600 py-16 font-semibold">Opening document…</div>}
+              {viewer.error && <div className="text-center text-sm text-red-700 py-16 font-semibold">{viewer.error}</div>}
+              {viewer.pages.map((src, i) => (
+                <div key={i} className="relative mx-auto mb-4 max-w-[820px] shadow-lg bg-white">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={src} alt={`Page ${i + 1}`} draggable={false} className="w-full h-auto block pointer-events-none" />
+                  <div
+                    className="absolute inset-0 pointer-events-none opacity-[0.07]"
+                    style={{
+                      backgroundImage:
+                        "url(\"data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='360' height='220'><text x='20' y='120' transform='rotate(-25 180 110)' font-family='Arial' font-weight='bold' font-size='22' fill='black'>VIEW ONLY • LEGAL n TECH</text></svg>\")",
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="px-4 py-2 text-[10px] text-gray-500 border-t bg-white">This document can be viewed here for verification. Downloading, printing or copying is not available.</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

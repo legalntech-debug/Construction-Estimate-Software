@@ -1,5 +1,10 @@
 "use client";
 
+import { useSignChoice } from "@/lib/useSignChoice";
+import SignChoiceBar from "@/components/SignChoiceBar";
+import SignBlock from "@/components/SignBlock";
+import { saveIssuedPdf } from "@/lib/issuedPdf";
+import { signPdfIfPossible, SIGN_RECTS } from "@/lib/signClient";
 import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
@@ -12,6 +17,15 @@ import { fetchPricingRow, getDisplayPricing } from "@/lib/pricingFetch";   // �
 import { getItemRate } from "@/lib/pricing";                              // ✅ NEW
 import PaymentMethodModal from "@/components/PaymentMethodModal";
 import { walletPaymentResponse } from "@/lib/walletPay";
+import {
+  SLAB_CONFIG,
+  LS_WEIGHT_KEY,
+  isLumpSumItem,
+  DEFAULT_LS_DESCRIPTIONS,
+  sanitizeOverrides,
+  areaForItem,
+  allocateAmounts,
+} from "@/lib/remainingWorkAlloc";
 
 // The QR code and share link always point to the production verification page
 const VERIFY_BASE_URL = "https://construction-estimate-software.vercel.app";
@@ -36,7 +50,10 @@ const makeSnapshot = (e: any) => {
   const fd = e?.floor_details && typeof e.floor_details === "object" ? e.floor_details : {};
   const floors: Record<string, number> = {};
   Object.keys(fd).sort().forEach((k) => { floors[k] = Number(fd[k]?.area || 0); });
+  const ov = sanitizeOverrides(e?.item_overrides);
+  const ovKey = Object.keys(ov).sort().map((k) => `${k}:${ov[k].mode}:${ov[k].value || 0}`).join("|");
   return JSON.stringify({
+    ...(ovKey ? { o: ovKey } : {}),
     n: String(e?.customer_name || "").trim().toUpperCase(),
     a: String(e?.property_address || "").trim().toUpperCase(),
     p: Number(e?.plot_area || 0),
@@ -69,58 +86,8 @@ const calculatePercentageChange = (str1: string, str2: string) => {
 const sanitizeForFile = (v: any) =>
   String(v || "").trim().replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, "-").replace(/[^a-zA-Z0-9_.-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
 
-const slabConfig: any = {
-  500: { door: 0.1, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  600: { door: 0.1, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  700: { door: 0.1, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  800: { door: 0.1, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  900: { door: 0.1, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  1000: { door: 0.10, plumb: 0.25, elec: 0.25, paint: 0.1,floor: 0.3 },
-  1100: { door: 0.14,  paint: 0.14, ms: 0.08,  plumb: 0.2, elec: 0.2, floor: 0.24},
-  1150: { door: 0.14,  paint: 0.14, ms: 0.08,  plumb: 0.2, elec: 0.2, floor: 0.24},
-  1200: { door: 0.14,  paint: 0.14, ms: 0.08,  plumb: 0.2, elec: 0.2, floor: 0.24},
-  1250: { door: 0.14,  paint: 0.14, ms: 0.08,  plumb: 0.2, elec: 0.2, floor: 0.24},
-  1300: { door: 0.14,  paint: 0.14, ms: 0.08,  plumb: 0.2, elec: 0.2, floor: 0.24},
-  1350: { door: 0.14,  paint: 0.14, ms: 0.1,  plumb: 0.195, elec: 0.195, floor: 0.23},
-  1400: { door: 0.14,  paint: 0.14, ms: 0.11,  plumb: 0.195, elec: 0.195, floor: 0.22},
-  1500: { door: 0.131, paint: 0.125, ms: 0.13, plumb: 0.187, elec: 0.187, floor: 0.24 },
-  1550: { door: 0.095, paint: 0.111, ms: 0.095, plumb: 0.16, elec: 0.16, floor: 0.17, ceiling: 0.08,water: 0.129 },
-  1600: { door: 0.095, paint: 0.111, ms: 0.095, plumb: 0.16, elec: 0.16, floor: 0.18, ceiling: 0.07,water: 0.129 },
-  1650: { door: 0.095, paint: 0.111, ms: 0.095, plumb: 0.16, elec: 0.16, floor: 0.18, ceiling: 0.07,water: 0.129 },
-  1700: { door: 0.09, paint: 0.09, ms: 0.09, plumb: 0.13, elec: 0.13, floor: 0.15, ceiling: 0.04, kitchen: 0.15, water: 0.13 },
-  1750: { door: 0.09, paint: 0.09, ms: 0.09, plumb: 0.13, elec: 0.13, floor: 0.15, ceiling: 0.04, kitchen: 0.28 },
-  1800: { door: 0.078, paint: 0.08, ms: 0.078, plumb: 0.13, elec: 0.13, floor: 0.135, ceiling: 0.05, kitchen: 0.154, water: 0.1, furnish: 0.065 },
-  1900: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.13, elec: 0.13, floor: 0.13, ceiling: 0.06, kitchen: 0.14,  water: 0.1, furnish: 0.12},
-  2000: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.10, elec: 0.10, floor: 0.11, ceiling: 0.06, kitchen: 0.13, water: 0.11, furnish: 0.16, elev: 0.04 },
-  2100: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.105, elec: 0.105, floor: 0.12, ceiling: 0.06, kitchen: 0.11, water: 0.09, furnish: 0.16, elev: 0.04, cons: 0.02},
-  2200: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.105, elec: 0.105, floor: 0.12, ceiling: 0.06, kitchen: 0.11, water: 0.09, furnish: 0.12, elev: 0.035, cons: 0.02, bore: 0.045},
-  2250: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.105, elec: 0.105, floor: 0.12, ceiling: 0.06, kitchen: 0.11, water: 0.09, furnish: 0.12, elev: 0.035, cons: 0.02, bore: 0.045},
-  2300: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.105, elec: 0.105, floor: 0.12, ceiling: 0.06, kitchen: 0.11, water: 0.09, furnish: 0.12, elev: 0.035, cons: 0.02, bore: 0.045},
-  2350: { door: 0.06, paint: 0.07, ms: 0.06, plumb: 0.105, elec: 0.105, floor: 0.12, ceiling: 0.06, kitchen: 0.11, water: 0.09, furnish: 0.12, elev: 0.035, cons: 0.02, bore: 0.045},
-  2400: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.18, elev: 0.035, cons: 0.02, bore: 0.045},
-  2450: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.182, elev: 0.035, cons: 0.02, bore: 0.043},
-  2500: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.18, elev: 0.035, cons: 0.02, bore: 0.045},
-  2550: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.18, elev: 0.035, cons: 0.02, bore: 0.045},
-  2600: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.18, elev: 0.035, cons: 0.02, bore: 0.045},
-  2650: { door: 0.05, paint: 0.06, ms: 0.05, plumb: 0.09, elec: 0.09, floor: 0.12, ceiling: 0.05, kitchen: 0.12, water: 0.09, furnish: 0.18, elev: 0.035, cons: 0.02, bore: 0.045},
-  2700: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.06, furnish: 0.09, elev: 0.02, cons: 0.02, bore: 0.035, lift: 0.335},
-  2750: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.06, furnish: 0.09, elev: 0.02, cons: 0.02, bore: 0.035, lift: 0.335},
-  2800: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.06, furnish: 0.1, elev: 0.02, cons: 0.02, bore: 0.025, lift: 0.335},
-  2850: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.06, furnish: 0.1, elev: 0.02, cons: 0.02, bore: 0.025, lift: 0.335},
-  2900: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.045, furnish: 0.11, elev: 0.02, cons: 0.02, bore: 0.035, lift: 0.34},
-  3000: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.045, furnish: 0.11, elev: 0.02, cons: 0.02, bore: 0.035, lift: 0.34},
-  3100: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.04, furnish: 0.11, elev: 0.02, cons: 0.02, bore: 0.03, lift: 0.35},
-  3150: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.07, elec: 0.07, floor: 0.08, ceiling: 0.04, kitchen: 0.05, water: 0.04, furnish: 0.11, elev: 0.02, cons: 0.02, bore: 0.03, lift: 0.35},
-  3200: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.075, elec: 0.07, floor: 0.085, ceiling: 0.04, kitchen: 0.07, water: 0.035, furnish: 0.17, elev: 0.02, cons: 0.02, bore: 0.02, lift: 0.275},
-  3250: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.075, elec: 0.07, floor: 0.085, ceiling: 0.04, kitchen: 0.07, water: 0.035, furnish: 0.17, elev: 0.02, cons: 0.02, bore: 0.02, lift: 0.275},
-  3500: { door: 0.035, paint: 0.05, ms: 0.035, plumb: 0.075, elec: 0.07, floor: 0.095, ceiling: 0.04, kitchen: 0.07, water: 0.035, furnish: 0.195, elev: 0.02, cons: 0.023, bore: 0.017, lift: 0.24},
-  3750: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.06, water: 0.023, furnish: 0.206, elev: 0.015, cons: 0.03, bore: 0.012, lift: 0.20},
-  4000: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.04, water: 0.02, furnish: 0.356, elev: 0.01, cons: 0.03, bore: 0.005, lift: 0.085},
-  4250: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.04, water: 0.02, furnish: 0.354, elev: 0.01, cons: 0.03, bore: 0.007, lift: 0.085},
-  4500: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.04, water: 0.02, furnish: 0.354, elev: 0.01, cons: 0.03, bore: 0.007, lift: 0.085},
-  4750: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.04, water: 0.02, furnish: 0.336, elev: 0.01, cons: 0.033, bore: 0.007, lift: 0.1},
-  5000: { door: 0.04, paint: 0.05, ms: 0.04, plumb: 0.075, elec: 0.072, floor: 0.135, ceiling: 0.042, kitchen: 0.04, water: 0.02, furnish: 0.337, elev: 0.01, cons: 0.033, bore: 0.006, lift: 0.1}
-};
+// Weight slabs live in the shared allocation lib (also used by the input page)
+const slabConfig: any = SLAB_CONFIG;
 
 export default function RemainingWorkEstimatePreviewPage() {
   const router = useRouter();
@@ -147,6 +114,7 @@ export default function RemainingWorkEstimatePreviewPage() {
   const [disclaimerText, setDisclaimerText] = useState("This estimation is provided purely as a tentative budgetary guide for informational purposes at the request of the customer to understand the potential scope and incurred costs of the house/bungalow. It is not a binding commercial contract, a fixed-price quotation, or a guaranteed construction cost, as final expenses may vary significantly due to market fluctuations in material prices (e.g., steel, cement), unforeseen site-specific conditions, design changes, and local regulatory requirements. Before initiating any financial commitments, the customer is strictly advised to conduct a detailed site inspection and consult with qualified structural engineers and contractors to obtain finalized site-specific BOQs and quotes. The estimator bears no financial or legal liability for any budget shortfalls, cost overruns, or discrepancies that may arise during actual construction, and the use of this document for any financial or institutional application remains the sole responsibility of the customer. This document is valid for 60 days from the date of issue.");
   const [showSignature, setShowSignature] = useState(false);
   const [signatureDetails, setSignatureDetails] = useState<string | null>(null);
+  const sc = useSignChoice("remaining");
   const userCategory = (currentUser?.user_type || 'INDIVIDUAL USER').toUpperCase();
   const [isFinalized, setIsFinalized] = useState(false);
   
@@ -604,7 +572,10 @@ export default function RemainingWorkEstimatePreviewPage() {
       pdf.setTextColor(68, 68, 68);
       pdf.text(`Page ${p + 1} of ${totalPages}`, pageW / 2, pageH - 6, { align: "center" });
     }
-    return pdf.output("blob");
+    const __raw = pdf.output("blob");
+    const __b = await signPdfIfPossible(__raw, estimate?.ref_no, SIGN_RECTS.portrait, "Remaining work estimate");
+    saveIssuedPdf(estimate?.ref_no, __b);
+    return __b;
   };
 
   const downloadBlob = (blob: Blob) => {
@@ -984,6 +955,7 @@ export default function RemainingWorkEstimatePreviewPage() {
           floor_wise_items: estimate?.floor_wise_items || {},
           selected_items: estimate?.selected_items || [],
           selected_floors: estimate?.selected_floors || Object.keys(estimate?.floor_details || {}),
+          item_overrides: estimate?.item_overrides || {},
         });
         setEstimate((prev: any) => ({ ...prev, id: result.estimate_id, ref_no: result.ref_no }));
         setIsFinalized(true);
@@ -1844,15 +1816,17 @@ export default function RemainingWorkEstimatePreviewPage() {
     };
   });
 
-  const coreTotal = coreItemsWithAmount.reduce((sum, row) => sum + row.totalAmount, 0);
   const rawBaseValue = Number(estimate.total_value || estimate.construction_cost || 0);
-  const remainingBudget = Math.max(0, isNaN(rawBaseValue - coreTotal) ? 0 : rawBaseValue - coreTotal);
+  // User-defined rate / amount / balance per item (entered on the input page)
+  const itemOverrides = sanitizeOverrides(estimate.item_overrides);
 
   const slabRates = Object.keys(slabConfig).map(Number).sort((a, b) => a - b);
   const activeSlab = slabRates.find(s => rate <= s) || 5000;
   const w = slabConfig[activeSlab];
   const isGroundFloorOnly = selectedFloors.length === 1 && selectedFloors.includes("GROUND FLOOR");
-  const isLiftHidden = rate >= 2700 && isGroundFloorOnly;
+  // An explicit user choice for the lift (rate / amount / balance) always keeps the row visible
+  const liftForced = !!itemOverrides["lift_installation_desc"];
+  const isLiftHidden = rate >= 2700 && isGroundFloorOnly && !liftForced;
   const baseLiftWeight = w.lift || 0;
   const liftWeightToDistribute = isLiftHidden ? baseLiftWeight : 0;
 
@@ -1900,6 +1874,46 @@ export default function RemainingWorkEstimatePreviewPage() {
     const shouldKeep = isItemSelected(row.id) && !row.hidden;
     return shouldKeep;
   });
+
+  // ── Amount allocation: core items, custom rate/amount items and the balance for lump-sum items ──
+  const allocRows = estimateRows.map((row: any) => {
+    const isLS = isLumpSumItem(row.id);
+    return {
+      id: row.id,
+      isLumpSum: isLS,
+      autoAmount: isLS ? 0 : Number(row.qty || 0) * Number(row.rate || 0),
+      weight: isLS ? Number((finalW as any)[LS_WEIGHT_KEY[row.id]] || 0) : 0,
+    };
+  });
+  const { byId: allocById, summary: allocSummary } = allocateAmounts({
+    totalValue: rawBaseValue,
+    rows: allocRows,
+    overrides: itemOverrides,
+    areaFor: (id: string) => areaForItem(id, sortedFloors, floorWiseItems, estimate.floor_details, selectedItems),
+  });
+
+  const finalRows = estimateRows
+    .map((row: any) => {
+      const a = allocById[row.id];
+      const amount = a?.amount || 0;
+      let dispQty: any = row.qty;
+      let dispUnit: string = row.unit;
+      let dispRate: any = row.rate;
+      if (a?.source === "RATE") {
+        dispQty = (a.area || 0).toFixed(2);
+        dispUnit = "SQ.FT";
+        dispRate = Number(itemOverrides[row.id]?.value || 0).toLocaleString("en-IN");
+      } else if (a?.source === "AMOUNT") {
+        dispQty = 1;
+        dispUnit = "LS";
+        dispRate = "-";
+      }
+      // Master text may be empty for the active rate slab, so fall back to the default description
+      const description = row.description || DEFAULT_LS_DESCRIPTIONS[row.id] || String(row.id).replace(/_desc$/, "").replace(/_/g, " ");
+      return { ...row, description, amount, dispQty, dispUnit, dispRate, source: a?.source };
+    })
+    .filter((row: any) => row.amount > 0);
+  const finalGrandTotal = finalRows.reduce((sum: number, r: any) => sum + r.amount, 0);
 
   if (isCheckingHistory) {
     return (
@@ -2336,6 +2350,23 @@ export default function RemainingWorkEstimatePreviewPage() {
         </tbody>
       </table>
 
+      {!isPdfBusy && (allocSummary.unallocated > 1 || allocSummary.overrun > 1) && (
+        <div className="no-print mt-4 border border-amber-500 bg-amber-50 text-amber-900 p-3 text-sm font-semibold">
+          {allocSummary.unallocated > 1 && (
+            <p>
+              ₹{allocSummary.unallocated.toLocaleString("en-IN")} of the Total Value is not allocated to any item.
+              Go back to input and select a lump-sum item (e.g. Lift, Modular Kitchen) or set an item to BALANCE.
+            </p>
+          )}
+          {allocSummary.overrun > 1 && (
+            <p>
+              Selected items exceed the Total Value by ₹{allocSummary.overrun.toLocaleString("en-IN")}.
+              Reduce a custom rate / amount or increase the rate per sq.ft.
+            </p>
+          )}
+        </div>
+      )}
+
       {masterItem && (
         <table className="tail-keep w-full border border-black border-collapse mt-6 text-base">
           <thead>
@@ -2350,47 +2381,30 @@ export default function RemainingWorkEstimatePreviewPage() {
             </tr>
           </thead>
           <tbody>
-            {estimateRows
-              .filter((row) => {
-                const rateVal = parseFloat((row.rate || "0").toString().replace('%', '')) || 0;
-                const amount = row.unit === "LS"
-                  ? (remainingBudget * (rateVal / 100))
-                  : (Number(row.qty || 0) * Number(row.rate || 0));
-                return amount > 0;
-              })
-              .map((row, index) => {
-                const rateVal = parseFloat((row.rate || "0").toString().replace('%', '')) || 0;
-                const rowAmount = row.unit === "LS"
-                  ? (remainingBudget * (rateVal / 100))
-                  : (Number(row.qty || 0) * Number(row.rate || 0));
-                const currentGrandTotal = estimateRows.reduce((sum, r) => {
-                  const rRate = parseFloat((r.rate || "0").toString().replace('%', '')) || 0;
-                  const amt = r.unit === "LS" ? (remainingBudget * (rRate / 100)) : (Number(r.qty || 0) * Number(r.rate || 0));
-                  return sum + amt;
-                }, 0);
-                const calculatedPercent = currentGrandTotal > 0 ? (rowAmount / currentGrandTotal) * 100 : 0;
-                const showPercent = [masterItem.paint_putty_desc, masterItem.plumbing_desc, masterItem.electrical_desc, masterItem.flooring_desc].includes(row.description);
-                return (
-                  <tr key={index}>
-                    <td className="border border-black p-1 text-center">{index + 1}</td>
-                    <td className="border border-black p-1 capitalize">{row.description?.toLowerCase()}</td>
-                    <td className="border border-black p-1 text-center">{row.nos}</td>
-                    <td className="border border-black p-1 text-center">{row.qty}</td>
-                    <td className="border border-black p-1 text-center">{row.unit}</td>
-                    <td className="border border-black p-1 text-center">
-                      {row.unit === "LS" ? (showPercent ? `${calculatedPercent.toFixed(2)}%` : "-") : row.rate}
-                    </td>
-                    <td className="border border-black p-1 text-center">
-                      {rowAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    </td>
-                  </tr>
-                );
-              })}
+            {finalRows.map((row: any, index: number) => {
+              const isShare = row.source === "SHARE" || row.source === "BALANCE";
+              const calculatedPercent = finalGrandTotal > 0 ? (row.amount / finalGrandTotal) * 100 : 0;
+              const showPercent = isShare && ["paint_putty_desc", "plumbing_desc", "electrical_desc", "flooring_desc"].includes(row.id);
+              return (
+                <tr key={row.id || index}>
+                  <td className="border border-black p-1 text-center">{index + 1}</td>
+                  <td className="border border-black p-1 capitalize">{row.description?.toLowerCase()}</td>
+                  <td className="border border-black p-1 text-center">{row.nos}</td>
+                  <td className="border border-black p-1 text-center">{row.dispQty}</td>
+                  <td className="border border-black p-1 text-center">{row.dispUnit}</td>
+                  <td className="border border-black p-1 text-center">
+                    {isShare ? (showPercent ? `${calculatedPercent.toFixed(2)}%` : "-") : row.dispRate}
+                  </td>
+                  <td className="border border-black p-1 text-center">
+                    {row.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </td>
+                </tr>
+              );
+            })}
             <tr>
               <td colSpan={6} className="border border-black p-2 font-bold text-right">TOTAL AMOUNT</td>
               <td className="border border-black p-2 font-bold text-center">
-                {estimateRows
-                  .reduce((sum, row) => sum + (row.unit === "LS" ? (remainingBudget * (parseFloat(row.rate.toString().replace('%', '')) / 100)) : (Number(row.qty) * Number(row.rate))), 0)
+                {finalGrandTotal
                   .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </td>
             </tr>
@@ -2429,25 +2443,16 @@ export default function RemainingWorkEstimatePreviewPage() {
                       <p className="text-[8px] mt-1 text-gray-500 font-bold text-center">SCAN TO VERIFY</p>
                     </div>
 
-                    <div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
+                    {sc.mode === "DIGITAL" && (
+<div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
                       <p className="font-bold border-b border-blue-200 mb-1">✓ VERIFIED SIGNATURE</p>
                       <p className="font-bold">Er. J.TOMAR</p>
                       <p className="mt-1 break-words">{signatureDetails || "Digitally Verified & Approved"}</p>
                     </div>
+)}
                   </div>
 
-                  {/* ✅ NEW: Manual Signature Image (Jayant Tomar) */}
-                  <div className="flex justify-center items-center mt-3 mb-1">
-                    <img 
-                      src="/signature-jayant-tomar.png" 
-                      alt="Authorised Signatory" 
-                      className="h-24 w-auto object-contain mix-blend-multiply" 
-                    />
-                  </div>
-
-                  <div className="border-t border-black pt-2 mt-2 text-center">
-                    <p className="font-bold text-sm">AUTHORISED SIGNATORY</p>
-                  </div>
+                  <SignBlock sc={sc} />
                 </>
               ) : (
                 <div className="h-28"></div>
@@ -2457,7 +2462,8 @@ export default function RemainingWorkEstimatePreviewPage() {
         </tbody>
       </table>
 
-      {/* ✅ PaymentBanner Style (Dynamic Pricing) */}
+      {!useCustomLetterhead && (isPaid || isAlreadyPaid || userCategory === 'ADMIN') && <SignChoiceBar sc={sc} />}
+{/* ✅ PaymentBanner Style (Dynamic Pricing) */}
       <div className="mt-8 mb-12 no-print border-t border-slate-200 pt-6">
         {!isPaid && !isAlreadyPaid && userCategory !== 'ADMIN' && (
           <div className="mb-4 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-100 border-2 border-dashed border-amber-400 rounded-xl p-4 shadow-md flex flex-col sm:flex-row items-center justify-between gap-4">

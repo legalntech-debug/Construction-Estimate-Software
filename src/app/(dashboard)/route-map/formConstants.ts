@@ -1,32 +1,33 @@
-// Constants of the route map input form (storage keys, carry-over lists, boundary rows).
-import type { Boundaries } from "./formTypes";
+// Constants of the route map input form (storage keys, boundary rows, saved fields of the location plan).
+// Storage keys, the record type and the empty side values are shared with the final view and live in
+// ../route-map-preview/engine/constants.ts.
+import type { Boundaries, LayoutData } from "../route-map-preview/engine/types";
+import { STORAGE_KEY } from "../route-map-preview/engine/constants";
 
-// localStorage keys that carry the route map data between the input form and the preview page.
-// Dedicated keys are used so this service never collides with the estimate / renovation / remaining-work flows.
-export const ROUTE_MAP_STORAGE_KEYS = ["routeMapData", "routeMapPreview"];
-// sessionStorage flag set by the preview page when the user comes BACK to this form (Back to Input / browser back)
-export const RETURN_TO_FORM_FLAG = "routeMapReturnToForm";
-export const ROUTE_MAP_TYPE = "ROUTE MAP";
+// localStorage keys that carry the route map data between the input form and the final view
+export const ROUTE_MAP_STORAGE_KEYS = ["routeMapData", STORAGE_KEY];
 // Remembers (per browser) whether the optional Client / Representative fields are shown; hidden by default
 export const CLIENT_FIELDS_PREF_KEY = "routeMapShowClientFields";
 // Action type written to estimate_history when an existing ref no is edited
 export const HISTORY_ACTION_TYPE = "ROUTE_MAP_UPDATE";
 
-// Fields that are created on the preview page. When the same record is generated again they are carried over, so a
-// route, landmarks or map views drawn earlier are not lost. The location bound ones are dropped when the coordinates change.
-export const PREVIEW_OWNED_KEYS = ["base_map"];
-export const PREVIEW_LOCATION_BOUND_KEYS = [
+// Fields of the saved record that are set up in the location plan editor (restored into the editor on a new visit)
+export const LAYOUT_KEYS: (keyof LayoutData)[] = [
+  "satellite_view",
+  "route_view",
+  "map_style",
+  "plot_polygon",
+  "plot_angle_override",
+  "landmarks",
   "route_points",
   "route_source",
   "main_road_override",
   "main_road_summary",
-  "landmarks",
-  "route_view",
-  "satellite_view",
-  "plot_angle_override",
-  "plot_polygon",
+  "main_road_lines",
+  "main_road_label",
+  "manual_lines",
+  "map_texts",
 ];
-export const EMPTY_BOUNDARIES: Boundaries = { east: "", west: "", north: "", south: "" };
 
 // Boundary rows rendered in the form, in the order they appear on the location plan
 export const BOUNDARY_ROWS: { key: keyof Boundaries; label: string }[] = [

@@ -542,7 +542,7 @@ export default function ReopenOldCase() {
         <div>
           <h1 className="text-base md:text-lg font-black text-slate-800 uppercase tracking-wider">Reopen Old Case</h1>
           <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-            Manage archived records & retrieval logs
+            Manage archived records & retrieval logs · Double-click a case to reopen it
             {refreshing && <span className="ml-2 normal-case font-semibold">· updating…</span>}
           </p>
         </div>
@@ -583,7 +583,7 @@ export default function ReopenOldCase() {
           </div>
         ) : (
           visibleCases.map((row, index) => (
-            <div key={row.uid} className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm relative">
+            <div key={row.uid} onDoubleClick={() => openCase(row)} title="Double tap to reopen" className="bg-white border border-slate-200 rounded-lg p-4 shadow-sm relative select-none">
               <div className="flex justify-between items-start mb-2">
                 <span className="text-[10px] font-black bg-blue-100 text-blue-950 px-2 py-0.5 rounded">
                   #{index + 1}
@@ -660,7 +660,7 @@ export default function ReopenOldCase() {
               </tr>
             ) : (
               visibleCases.map((row, index) => (
-                <tr key={row.uid} className="hover:bg-slate-50 transition-colors align-middle">
+                <tr key={row.uid} onDoubleClick={() => { if (!openingUid) openCase(row); }} title="Double-click to reopen this case" className="hover:bg-blue-50 transition-colors align-middle cursor-pointer select-none">
                   <td className="px-3 py-2 text-center">{index + 1}</td>
                   {/* ✅ FIX (overlap): har cell 2-line clamp me — lamba text agle column par nahi chadhta */}
                   <td className="px-3 py-2 text-blue-700 font-mono"><div style={clampStyle} title={row.ref_no}>{row.ref_no}</div></td>

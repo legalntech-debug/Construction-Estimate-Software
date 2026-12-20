@@ -1,6 +1,10 @@
 'use client';
 
-import React, { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import { useSignChoice } from "@/lib/useSignChoice";
+import SignChoiceBar from "@/components/SignChoiceBar";
+import { saveIssuedPdf } from "@/lib/issuedPdf";
+import { signPdfIfPossible, SIGN_RECTS } from "@/lib/signClient";
+import React, { useEffect, useLayoutEffect, useState, useMemo, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import CadFloorElevationRenderer from "../construction-plan/components/CadFloorElevationRenderer";
 import PlotPolygonRenderer from "../construction-plan/components/PlotPolygonRenderer";
@@ -23,13 +27,47 @@ export default function ConstructionPlanPreview() {
   const [userCategory, setUserCategory] = useState<string>("INDIVIDUAL USER");
   const [screenshotBlocker, setScreenshotBlocker] = useState(false);
 
-  // ✅ Mobile detection
+  // ✅ Mobile detection + REAL viewport size (px)
+  //   Pehle wrapper `100vh x 100vw` (CSS units) se rotate hota tha. Mobile browser me vh/vw first paint par
+  //   address-bar / in-app-browser / orientation ke karan galat hota hai aur resize par update nahi hota ->
+  //   page adhura (screenshot jaisa) dikhta tha, refresh karne par theek hota tha.
+  //   Ab size JS se measure hota hai (innerWidth/innerHeight/visualViewport) aur resize / orientationchange /
+  //   pageshow / visibilitychange / load par + mount ke baad kuch timers par dobara measure hota hai.
   const [isMobile, setIsMobile] = useState(false);
-  useEffect(() => {
-    const check = () => setIsMobile(window.innerWidth < 1024);
-    check();
-    window.addEventListener("resize", check);
-    return () => window.removeEventListener("resize", check);
+  const [vp, setVp] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  useIsoLayoutEffect(() => {
+    let alive = true;
+    const read = () => {
+      if (!alive) return;
+      const vv = window.visualViewport;
+      const w = Math.round(Math.max(window.innerWidth || 0, 0) || (vv ? vv.width : 0) || document.documentElement.clientWidth || 0);
+      const h = Math.round(Math.max(window.innerHeight || 0, 0) || (vv ? vv.height : 0) || document.documentElement.clientHeight || 0);
+      if (!w || !h) return;
+      setIsMobile(w < 1024);
+      setVp((p) => (p.w === w && p.h === h ? p : { w, h }));
+    };
+    read();
+    const onVis = () => { if (document.visibilityState === "visible") read(); };
+    // orientation change ke baad browser size kuch der baad settle karta hai
+    const onOrient = () => { read(); [120, 350, 800].forEach((t) => setTimeout(read, t)); };
+    window.addEventListener("resize", read);
+    window.addEventListener("orientationchange", onOrient);
+    window.addEventListener("pageshow", read);
+    window.addEventListener("load", read);
+    document.addEventListener("visibilitychange", onVis);
+    window.visualViewport?.addEventListener("resize", read);
+    const timers = [60, 200, 500, 1000, 2000].map((t) => setTimeout(read, t));
+    return () => {
+      alive = false;
+      timers.forEach(clearTimeout);
+      window.removeEventListener("resize", read);
+      window.removeEventListener("orientationchange", onOrient);
+      window.removeEventListener("pageshow", read);
+      window.removeEventListener("load", read);
+      document.removeEventListener("visibilitychange", onVis);
+      window.visualViewport?.removeEventListener("resize", read);
+    };
   }, []);
 
   // ============================================================
@@ -544,6 +582,7 @@ export default function ConstructionPlanPreview() {
   // 📄 PDF (Print / Download / Share) — mobile + desktop me same A4 landscape
   // ============================================================
   const [pdfBusy, setPdfBusy] = useState<null | "print" | "download" | "share">(null);
+  const sc = useSignChoice("constructionPlan");
   const pdfFileName = `Construction_Plan_${String(refNo || "DRAFT").replace(/[^A-Za-z0-9_-]+/g, "_")}.pdf`;
 
   const makePdf = useCallback(async (): Promise<Blob | null> => {
@@ -552,7 +591,10 @@ export default function ConstructionPlanPreview() {
     // ✅ Reopen + edit ke baad latest plan DB record me save karo (pehle sirf print hota tha)
     const saved = await payment.syncPaidRecord();
     if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
-    return buildPlanPdf({ isMobile, title: pdfFileName });
+    const __raw = await buildPlanPdf({ isMobile, title: pdfFileName });
+    const __b = __raw ? await signPdfIfPossible(__raw, refNo, SIGN_RECTS.landscape, "Construction plan approved") : __raw;
+    saveIssuedPdf(refNo, __b);
+    return __b;
   }, [verifyPaidOnServer, payment.syncPaidRecord, isMobile, pdfFileName]);
 
   const handleDownloadPdf = useCallback(async () => {
@@ -769,16 +811,30 @@ export default function ConstructionPlanPreview() {
     );
   }
 
+  // Phone portrait me ho to page 90deg ghuma ke landscape sheet dikhate hain.
+  // Exact px size + top-left origin: element (left = viewport width, top = 0) se rotate hota hai,
+  // isse wo poori screen ko hamesha cover karta hai (vh/vw ya -50% translate par depend nahi).
+  // Phone already landscape ho (w > h) to rotate nahi - normal full-screen scroll.
+  const mobilePortrait = isMobile && vp.w > 0 && vp.h > vp.w;
   const mobileWrapperStyle: React.CSSProperties = isMobile
-    ? {
-        position: "fixed", top: "50%", left: "50%",
-        width: "100vh", height: "100vw",
-        transform: "translate(-50%, -50%) rotate(90deg)",
-        transformOrigin: "center center",
-        backgroundColor: "#ffffff",
-        padding: "6px", boxSizing: "border-box",
-        overflow: "auto", zIndex: 40,
-      }
+    ? (mobilePortrait
+        ? {
+            position: "fixed", top: 0, left: vp.w,
+            width: vp.h, height: vp.w,
+            transform: "rotate(90deg)", transformOrigin: "top left",
+            backgroundColor: "#ffffff",
+            padding: "6px", boxSizing: "border-box",
+            overflow: "auto", zIndex: 40,
+            WebkitOverflowScrolling: "touch",
+          }
+        : {
+            position: "fixed", top: 0, left: 0,
+            width: vp.w || "100vw", height: vp.h || "100vh",
+            backgroundColor: "#ffffff",
+            padding: "6px", boxSizing: "border-box",
+            overflow: "auto", zIndex: 40,
+            WebkitOverflowScrolling: "touch",
+          })
     : {};
 
   return (
@@ -933,6 +989,8 @@ export default function ConstructionPlanPreview() {
       <div className={`${isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"} flex flex-wrap items-center gap-2 mb-2 print:hidden`}>
         <MakeEstimateButton planData={planData} compact={isMobile} />
       </div>
+
+      {canPrint && <div className={isMobile ? "max-w-full" : "max-w-[1600px] mx-auto"}><SignChoiceBar sc={sc} /></div>}
 
       {/* ✅ PAID: DOWNLOAD / SHARE PDF */}
       {canPrint && (
@@ -1362,20 +1420,43 @@ export default function ConstructionPlanPreview() {
                     />
                     <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} mt-1 text-gray-500 font-bold text-center`}>SCAN TO VERIFY</p>
                   </div>
-                  <div className="flex flex-col items-center justify-end flex-1">
-                    <img src="/signature-jayant-tomar.png" alt="Authorised Signature" className={`${isMobile ? "h-16" : "h-24"} w-auto object-contain`} />
-                    <p className={`${isMobile ? "text-[7px]" : "text-[8px]"} font-bold text-slate-700 mt-0.5`}>ER. JAYANT TOMAR</p>
-                    <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>T &amp; CP REGD. NO.</p>
-                    <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>23IND-IER050924212</p>
-                  </div>
+                  {sc.mode !== "NONE" && (
+                    <div className="flex flex-col items-center justify-end flex-1 min-w-0">
+                      {sc.mode === "DIGITAL" && (
+                        <>
+                          <img src="/signature-jayant-tomar.png" alt="Authorised Signature" className={`${isMobile ? "h-16" : "h-24"} w-auto object-contain`} />
+                          <p className={`${isMobile ? "text-[7px]" : "text-[8px]"} font-bold text-slate-700 mt-0.5`}>ER. JAYANT TOMAR</p>
+                          <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>T &amp; CP REGD. NO.</p>
+                          <p className={`${isMobile ? "text-[6px]" : "text-[7px]"} font-bold text-slate-600 leading-tight`}>23IND-IER050924212</p>
+                        </>
+                      )}
+                      {sc.mode === "OWN" && (
+                        <>
+                          {sc.img ? <img src={sc.img} alt="Signature" className="h-14 max-w-full w-auto object-contain" />
+                            : <div className="h-14 w-full border border-dashed border-gray-400 flex items-center justify-center text-[7px] text-gray-400 font-bold">UPLOAD SIGNATURE</div>}
+                          {sc.name && <p className="text-[8px] font-bold text-slate-700 mt-0.5 text-center break-words">{sc.name.toUpperCase()}</p>}
+                          {sc.reg && <p className="text-[7px] font-bold text-slate-600 leading-tight text-center break-words">{sc.reg.toUpperCase()}</p>}
+                        </>
+                      )}
+                      {sc.mode === "MANUAL" && (
+                        <>
+                          <div className="h-14 w-full border-b border-black" />
+                          {sc.name && <p className="text-[8px] font-bold text-slate-700 mt-0.5 text-center break-words">{sc.name.toUpperCase()}</p>}
+                          {sc.reg && <p className="text-[7px] font-bold text-slate-600 leading-tight text-center break-words">{sc.reg.toUpperCase()}</p>}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
+                {sc.mode === "DIGITAL" && (
                 <div className={`${isMobile ? "text-[8px] p-1.5" : "text-[9px] p-2"} text-blue-900 border border-blue-200 bg-blue-50 rounded text-left w-full shadow-sm mt-1`}>
                   <p className="font-bold border-b border-blue-200 mb-1">✓ DIGITALLY VERIFIED</p>
                   <p className="font-bold">Er. J.TOMAR</p>
                   <p className="mt-1 break-words">Digitally Verified &amp; Approved</p>
                 </div>
+                )}
                 <div className="border-t border-black pt-1 mt-1 text-center">
-                  <p className={`font-bold ${isMobile ? "text-[9px]" : "text-[10px]"}`}>AUTHORISED SIGNATORY</p>
+                  <p className={`font-bold ${isMobile ? "text-[9px]" : "text-[10px]"}`}>{sc.mode === "NONE" ? "SCAN QR TO VERIFY" : "AUTHORISED SIGNATORY"}</p>
                 </div>
               </>
             ) : (

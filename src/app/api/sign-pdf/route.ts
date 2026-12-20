@@ -71,17 +71,16 @@ export async function POST(req: Request) {
     const { data: u, error: uErr } = await sb.auth.getUser(auth.slice(7));
     if (uErr || !u?.user) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
-    const { data: rec, error: rErr } = await sb
-      .from("service_records")
-      .select("payment_status, platform_payment_status, razorpay_payment_id")
-      .eq("ref_no", refNo)
-      .maybeSingle();
-    const paid =
-      !rErr &&
-      !!rec &&
-      (rec.payment_status === "paid" ||
-        rec.platform_payment_status === "paid" ||
-        rec.platform_payment_status === "admin_bypass");
+    // The case may live in "estimates" (all estimate types), "service_records" (plans, maps, deeds ...) or "mis_records".
+    const isPaid = (r: any) =>
+      !!r &&
+      (r.payment_status === "paid" || r.status === "paid" ||
+        r.platform_payment_status === "paid" || r.platform_payment_status === "admin_bypass");
+    let paid = false;
+    for (const t of ["service_records", "estimates", "mis_records"]) {
+      const { data: rec, error: rErr } = await sb.from(t).select("*").eq("ref_no", refNo).maybeSingle();
+      if (!rErr && isPaid(rec)) { paid = true; break; }
+    }
     if (!paid) return NextResponse.json({ error: "not_paid" }, { status: 402 });
 
     // ── sign ──
@@ -97,7 +96,7 @@ export async function POST(req: Request) {
 
     const signed = signPdf(pdf, identity, {
       rect,
-      reason: `Subdivision plan approved - Ref ${refNo.replace(/[^\w\-\/. ]/g, "")}`,
+      reason: `${(req.headers.get("x-sign-reason") || "Document approved").replace(/[^\w\-\/. ]/g, "").slice(0, 60)} - Ref ${refNo.replace(/[^\w\-\/. ]/g, "")}`,
       location: process.env.PDF_SIGN_LOCATION || "Indore, Madhya Pradesh, India",
       contactInfo: process.env.PDF_SIGN_CONTACT || undefined,
       name: process.env.PDF_SIGN_NAME || undefined,

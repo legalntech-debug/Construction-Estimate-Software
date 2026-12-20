@@ -79,25 +79,6 @@ export const ensureHatchPattern = (svg: SVGSVGElement | null | undefined) => {
   svg.insertBefore(defs, svg.firstChild);
 };
 
-// Line weight (px) of an OSM road by its highway class
-export const roadWeight = (highway?: string) => {
-  switch (highway) {
-    case "motorway":
-    case "trunk":
-    case "primary":
-      return 4;
-    case "secondary":
-    case "tertiary":
-      return 3;
-    case "residential":
-    case "unclassified":
-    case "living_street":
-      return 2;
-    default:
-      return 1.2;
-  }
-};
-
 // Leaflet expects [lat, lng] tuples
 export const toLL = (p: LatLng): [number, number] => [p.lat, p.lng];
 

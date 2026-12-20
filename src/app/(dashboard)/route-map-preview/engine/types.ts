@@ -1,10 +1,18 @@
-// Shared types of the route map preview.
+// Shared types of the route map (input page, final view and the map components).
 import type { LatLng } from "./routeMapGeo";
 
-export type MapViewState = { lat: number; lng: number; zoom: number };
 export type Boundaries = { east: string; west: string; north: string; south: string };
-// topo = vector topo map (default), lines = road lines drawn from OpenStreetMap data, tiles = raster street map
-export type BaseMode = "topo" | "lines" | "tiles";
+
+// topo = vector topo map (default); tiles = plain street map, used automatically when the topo map cannot be loaded
+export type BaseMode = "topo" | "tiles";
+// lines = black line drawing (every edge of roads and houses is a black line); colour = coloured map
+export type MapStyle = "lines" | "colour";
+
+export interface MapViewState {
+  lat: number;
+  lng: number;
+  zoom: number;
+}
 
 export interface Landmark {
   id: string;
@@ -26,31 +34,63 @@ export interface MainRoadSummary {
   on_main_road: boolean;
 }
 
-export interface RouteMapData {
-  ref_no?: string;
-  customer_name: string;
-  property_address: string;
-  plot_area: string;
-  latitude: string;
-  longitude: string;
-  boundaries: Boundaries;
-  estimate_type?: string;
-  // Fields owned by this page
+// Name of the main road on the map: where it stands and the direction it runs (degrees, readable)
+export interface MainRoadLabel {
+  text: string;
+  at: LatLng;
+  angleDeg: number;
+}
+
+// A name written on the location plan (a place that has no box, e.g. a factory name as Google Maps shows it)
+export interface MapText {
+  id: string;
+  text: string;
+  at: LatLng;
+}
+
+// Everything that is set up on the location plan editor of the input page
+export interface LayoutData {
+  // Part of the world shown by the satellite view and by the location plan
+  satellite_view?: MapViewState;
+  route_view?: MapViewState;
+  map_style?: MapStyle;
+  // Plot outline drawn, moved or fitted to a building by hand. Without it the outline is built from the side lengths.
+  plot_polygon?: LatLng[];
+  // Plot angle (degrees, clockwise) chosen by hand; it is taken from the nearest road when this is empty
+  plot_angle_override?: number;
+  landmarks?: Landmark[];
   route_points?: LatLng[];
-  // "auto" = generated from the road network, "manual" = drawn by the user (never overwritten automatically)
+  // "auto" = generated from the road network, "manual" = drawn by the user (never replaced automatically)
   route_source?: "auto" | "manual";
   // OSM way id of a main road chosen by hand
   main_road_override?: number;
   main_road_summary?: MainRoadSummary;
-  landmarks?: Landmark[];
-  // Plot outline drawn, moved or fitted to a building by hand. Without it the outline is built from the side lengths.
-  plot_polygon?: LatLng[];
-  base_map?: BaseMode;
-  // Plot angle (degrees, clockwise) chosen by hand; the angle is detected from the nearest road when this is empty
-  plot_angle_override?: number;
+  // Lines and name of the main road, kept so the final view can draw them without any search
+  main_road_lines?: LatLng[][];
+  main_road_label?: MainRoadLabel | null;
+  // Lines drawn by hand (like in a CAD program)
+  manual_lines?: LatLng[][];
+  // Names written on the map by hand
+  map_texts?: MapText[];
+}
+
+export interface RouteMapData extends LayoutData {
+  ref_no?: string;
+  customer_name: string;
+  property_address: string;
+  plot_area: string;
+  // false when the plot area was typed by hand; otherwise it follows the side lengths
+  plot_area_auto?: boolean;
+  latitude: string;
+  longitude: string;
+  boundaries: Boundaries;
+  estimate_type?: string;
+  // Lengths (ft) of the four plot sides
   side_dims?: Boundaries;
-  satellite_view?: MapViewState;
-  route_view?: MapViewState;
+  // Final outline of the plot, set when the sheet is generated (the final view only draws, it does not calculate)
+  plot_ring?: LatLng[];
+  // Centre of the plot when its position was adjusted by hand: printed as the coordinate of the property
+  site_adjusted?: LatLng | null;
   generated_at?: string;
 }
 

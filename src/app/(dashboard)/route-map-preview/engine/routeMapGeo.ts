@@ -1,6 +1,6 @@
 // Geo utilities for the Route Map / Location Plan service.
 //
-// - Reads roads, buildings and residential areas (colonies) from OpenStreetMap through the Overpass API
+// - Reads the roads around a property from OpenStreetMap through the Overpass API
 // - Finds the nearest "main road" of a property and the road route to it (graph search over the loaded roads)
 //
 // Everything in this file is plain TypeScript. The only browser feature it touches is localStorage for the optional
@@ -16,20 +16,11 @@ export interface RoadWay {
   ref?: string;
 }
 
-export interface Footprint {
-  id: number;
-  ring: LatLng[];
-  landuse?: string;
-  name?: string;
-}
-
 export interface MapFeatures {
   roads: RoadWay[];
-  buildings: Footprint[];
-  areas: Footprint[];
 }
 
-export const EMPTY_FEATURES: MapFeatures = { roads: [], buildings: [], areas: [] };
+export const EMPTY_FEATURES: MapFeatures = { roads: [] };
 
 // ---------------------------------------------------------------------------
 // Basic geometry
@@ -94,35 +85,6 @@ export const pointInRing = (p: LatLng, ring: LatLng[]) => {
   return inside;
 };
 
-const ringArea = (ring: LatLng[]) => {
-  let a = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    a += ring[j].lng * ring[i].lat - ring[i].lng * ring[j].lat;
-  }
-  return Math.abs(a / 2);
-};
-
-export const ringCentroid = (ring: LatLng[]): LatLng => ({
-  lat: ring.reduce((s, p) => s + p.lat, 0) / ring.length,
-  lng: ring.reduce((s, p) => s + p.lng, 0) / ring.length,
-});
-
-// Residential / commercial area (colony) that contains the point; the smallest one wins when areas are nested
-export const findContainingArea = (p: LatLng, areas: Footprint[]): Footprint | null => {
-  let best: Footprint | null = null;
-  let bestArea = Infinity;
-  for (const a of areas) {
-    if (a.landuse !== "residential" && a.landuse !== "commercial") continue;
-    if (!pointInRing(p, a.ring)) continue;
-    const area = ringArea(a.ring);
-    if (area < bestArea) {
-      best = a;
-      bestArea = area;
-    }
-  }
-  return best;
-};
-
 // Nearest road way to a point (used when the user clicks a road to mark it as the main road)
 export const nearestRoadWay = (p: LatLng, roads: RoadWay[], maxMeters: number): { way: RoadWay; distM: number } | null => {
   const proj = makeProjector(p);
@@ -151,14 +113,9 @@ const OVERPASS_ENDPOINTS = [
 
 const REQUEST_TIMEOUT_MS = 20000;
 const ROAD_EXCLUDE = "^(footway|steps|corridor|proposed|construction|elevator|platform|bus_stop|pedestrian|cycleway|bridleway)$";
-const AREA_LANDUSE = "^(residential|commercial|industrial|retail|institutional)$";
-const MAX_BUILDINGS = 6000;
 
-// Default search radii (metres). Roads come first because they are small and enough to start the main road search;
-// buildings and colonies follow in separate, lighter requests.
+// Search radius (metres) around the property for the first road request; it is widened when no main road is found
 const ROAD_RADIUS_M = 900;
-const BUILDING_RADIUS_M = 250;
-const AREA_RADIUS_M = 700;
 const ROAD_RADIUS_STEPS_M = [2500, 4500];
 
 interface OverpassResult {
@@ -194,7 +151,7 @@ const runOverpass = async (query: string, onRetry?: () => void): Promise<Overpas
       return { elements: Array.isArray(json.elements) ? json.elements : [] };
     } catch (e: any) {
       lastError = e?.name === "AbortError" ? "TIMEOUT" : "NETWORK ERROR";
-      
+      console.warn("Overpass request failed:", url, e);
     } finally {
       clearTimeout(timer);
     }
@@ -202,67 +159,32 @@ const runOverpass = async (query: string, onRetry?: () => void): Promise<Overpas
   return { error: lastError };
 };
 
-const toRing = (el: any): LatLng[] | null => {
-  if (!Array.isArray(el.geometry) || el.geometry.length < 4) return null;
-  const ring: LatLng[] = el.geometry.map((g: any) => ({ lat: g.lat, lng: g.lon }));
-  const first = ring[0];
-  const last = ring[ring.length - 1];
-  if (first.lat !== last.lat || first.lng !== last.lng) return null; // only closed ways are polygons
-  return ring;
-};
-
-// Converts raw Overpass elements to map features
-export const parseElements = (elements: any[], center?: LatLng): MapFeatures => {
+// Converts raw Overpass elements to map features (the roads that are used for the main road search)
+export const parseElements = (elements: any[]): MapFeatures => {
   const roads: RoadWay[] = [];
-  let buildings: Footprint[] = [];
-  const areas: Footprint[] = [];
-
   for (const el of elements) {
     if (el.type !== "way" || !Array.isArray(el.geometry) || el.geometry.length < 2) continue;
     const tags = el.tags || {};
-
-    if (tags.highway) {
-      roads.push({
-        id: el.id,
-        geometry: el.geometry.map((g: any) => ({ lat: g.lat, lng: g.lon })),
-        highway: tags.highway,
-        name: tags.name || tags["name:en"],
-        ref: tags.ref,
-      });
-    } else if (tags.building) {
-      const ring = toRing(el);
-      if (ring) buildings.push({ id: el.id, ring, name: tags.name });
-    } else if (tags.landuse) {
-      const ring = toRing(el);
-      if (ring) areas.push({ id: el.id, ring, landuse: tags.landuse, name: tags.name || tags["name:en"] });
-    }
+    if (!tags.highway) continue;
+    roads.push({
+      id: el.id,
+      geometry: el.geometry.map((g: any) => ({ lat: g.lat, lng: g.lon })),
+      highway: tags.highway,
+      name: tags.name || tags["name:en"],
+      ref: tags.ref,
+    });
   }
-
-  // Dense city blocks can hold tens of thousands of buildings; keep the ones closest to the centre
-  if (center && buildings.length > MAX_BUILDINGS) {
-    buildings = buildings
-      .map((b) => ({ b, d: haversineMeters(center, ringCentroid(b.ring)) }))
-      .sort((x, y) => x.d - y.d)
-      .slice(0, MAX_BUILDINGS)
-      .map((x) => x.b);
-  }
-  return { roads, buildings, areas };
+  return { roads };
 };
 
 // Merges two feature sets without duplicates
 export const mergeFeatures = (a: MapFeatures, b: MapFeatures): MapFeatures => {
-  const merge = <T extends { id: number }>(x: T[], y: T[]) => {
-    const seen = new Set(x.map((i) => i.id));
-    return [...x, ...y.filter((i) => !seen.has(i.id))];
-  };
-  return { roads: merge(a.roads, b.roads), buildings: merge(a.buildings, b.buildings), areas: merge(a.areas, b.areas) };
+  const seen = new Set(a.roads.map((r) => r.id));
+  return { roads: [...a.roads, ...b.roads.filter((r) => !seen.has(r.id))] };
 };
 
 const roadQuery = (c: LatLng, r: number) =>
   `[out:json][timeout:20];way["highway"]["highway"!~"${ROAD_EXCLUDE}"](around:${r},${c.lat},${c.lng});out geom qt;`;
-const buildingQuery = (c: LatLng, r: number) => `[out:json][timeout:20];way["building"](around:${r},${c.lat},${c.lng});out geom qt;`;
-const areaQuery = (c: LatLng, r: number) =>
-  `[out:json][timeout:20];way["landuse"~"${AREA_LANDUSE}"](around:${r},${c.lat},${c.lng});out geom qt;`;
 
 // ---------------------------------------------------------------------------
 // Cache (browser only): the same property is not downloaded again when the page is reopened
@@ -274,12 +196,12 @@ const CACHE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 4;
 const CACHE_MAX_CHARS = 2_000_000;
 
-const cacheKey = (c: LatLng, parts: string) => `${CACHE_PREFIX}${parts}:${c.lat.toFixed(4)},${c.lng.toFixed(4)}`;
+const cacheKey = (c: LatLng) => `${CACHE_PREFIX}${c.lat.toFixed(4)},${c.lng.toFixed(4)}`;
 
-const readCache = (c: LatLng, parts: string): MapFeatures | null => {
+const readCache = (c: LatLng): MapFeatures | null => {
   try {
     if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(cacheKey(c, parts));
+    const raw = localStorage.getItem(cacheKey(c));
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
@@ -289,12 +211,12 @@ const readCache = (c: LatLng, parts: string): MapFeatures | null => {
   }
 };
 
-const writeCache = (c: LatLng, parts: string, features: MapFeatures) => {
+const writeCache = (c: LatLng, features: MapFeatures) => {
   try {
     if (typeof localStorage === "undefined") return;
     const payload = JSON.stringify({ savedAt: Date.now(), features });
     if (payload.length > CACHE_MAX_CHARS) return;
-    const key = cacheKey(c, parts);
+    const key = cacheKey(c);
     localStorage.setItem(key, payload);
     // Keep only the most recent entries
     const index: string[] = JSON.parse(localStorage.getItem(CACHE_INDEX_KEY) || "[]").filter((k: string) => k !== key);
@@ -310,50 +232,33 @@ const writeCache = (c: LatLng, parts: string, features: MapFeatures) => {
 };
 
 // ---------------------------------------------------------------------------
-// Loader used by the preview page
+// Loader used by the editor
 // ---------------------------------------------------------------------------
 
-export type LoadPart = "roads" | "buildings" | "areas";
-const ALL_PARTS: LoadPart[] = ["roads", "buildings", "areas"];
-
 export interface LoadOptions {
-  // Which data to load. The topo map only needs the roads (for the main road search); the road line drawing
-  // also needs buildings and colonies.
-  parts?: LoadPart[];
   // Widen the road search until a main road can be found (initial load of a property)
   findMainRoad?: boolean;
   // Ignore the cache and download again
   skipCache?: boolean;
   roadRadiusM?: number;
-  buildingRadiusM?: number;
-  areaRadiusM?: number;
 }
 
 export interface LoadOutcome {
   features: MapFeatures;
-  // false when a requested road download failed
+  // false when the roads could not be downloaded
   ok: boolean;
-  // Short text for parts that failed (e.g. buildings) while the roads loaded fine
-  warning?: string;
   error?: string;
 }
 
-// Loads roads, then buildings, then colonies around a point. After every step onUpdate receives the merged result,
-// so the map can draw the roads while the heavier data is still loading.
+// Loads the roads around a point. onUpdate receives the merged result after every request.
 export const loadAround = async (
   center: LatLng,
   existing: MapFeatures,
   onUpdate: (features: MapFeatures, message: string) => void,
   options: LoadOptions = {}
 ): Promise<LoadOutcome> => {
-  const parts = options.parts ?? ALL_PARTS;
-  const partsKey = [...parts].sort().join("+");
-  const roadR = options.roadRadiusM ?? ROAD_RADIUS_M;
-  const buildingR = options.buildingRadiusM ?? BUILDING_RADIUS_M;
-  const areaR = options.areaRadiusM ?? AREA_RADIUS_M;
-
   if (!options.skipCache) {
-    const cached = readCache(center, partsKey);
+    const cached = readCache(center);
     if (cached) {
       const merged = mergeFeatures(existing, cached);
       onUpdate(merged, "");
@@ -364,53 +269,25 @@ export const loadAround = async (
   let features = existing;
   const retryMessage = () => onUpdate(features, "SERVER BUSY - TRYING BACKUP SERVER…");
 
-  // 1. Roads
-  if (parts.includes("roads")) {
-    onUpdate(features, "LOADING ROADS…");
-    const roads = await runOverpass(roadQuery(center, roadR), retryMessage);
-    if (!roads.elements) return { features, ok: false, error: roads.error };
-    features = mergeFeatures(features, parseElements(roads.elements, center));
-    onUpdate(features, parts.length > 1 ? "LOADING BUILDINGS…" : "");
+  onUpdate(features, "LOADING ROADS…");
+  const roads = await runOverpass(roadQuery(center, options.roadRadiusM ?? ROAD_RADIUS_M), retryMessage);
+  if (!roads.elements) return { features, ok: false, error: roads.error };
+  features = mergeFeatures(features, parseElements(roads.elements));
 
-    // 2. Wider road search when the property has no main road close by
-    if (options.findMainRoad) {
-      for (const radius of ROAD_RADIUS_STEPS_M) {
-        if (analyzeMainRoad(center, features.roads)) break;
-        onUpdate(features, `SEARCHING MAIN ROAD WITHIN ${(radius / 1000).toFixed(1)} KM…`);
-        const more = await runOverpass(roadQuery(center, radius), retryMessage);
-        if (!more.elements) break;
-        features = mergeFeatures(features, parseElements(more.elements, center));
-      }
-    }
-  }
-
-  const warnings: string[] = [];
-
-  // 3. Buildings
-  if (parts.includes("buildings")) {
-    onUpdate(features, "LOADING BUILDINGS…");
-    const buildings = await runOverpass(buildingQuery(center, buildingR), retryMessage);
-    if (buildings.elements) {
-      features = mergeFeatures(features, parseElements(buildings.elements, center));
-    } else {
-      warnings.push(`BUILDINGS UNAVAILABLE (${buildings.error})`);
-    }
-  }
-
-  // 4. Residential areas (colonies)
-  if (parts.includes("areas")) {
-    onUpdate(features, "LOADING COLONIES…");
-    const areas = await runOverpass(areaQuery(center, areaR), retryMessage);
-    if (areas.elements) {
-      features = mergeFeatures(features, parseElements(areas.elements, center));
-    } else {
-      warnings.push(`COLONIES UNAVAILABLE (${areas.error})`);
+  // Wider road search when the property has no main road close by
+  if (options.findMainRoad) {
+    for (const radius of ROAD_RADIUS_STEPS_M) {
+      if (analyzeMainRoad(center, features.roads)) break;
+      onUpdate(features, `SEARCHING MAIN ROAD WITHIN ${(radius / 1000).toFixed(1)} KM…`);
+      const more = await runOverpass(roadQuery(center, radius), retryMessage);
+      if (!more.elements) break;
+      features = mergeFeatures(features, parseElements(more.elements));
     }
   }
 
   onUpdate(features, "");
-  if (warnings.length === 0) writeCache(center, partsKey, features);
-  return { features, ok: true, warning: warnings.length ? warnings.join(", ") : undefined };
+  writeCache(center, features);
+  return { features, ok: true };
 };
 
 // ---------------------------------------------------------------------------

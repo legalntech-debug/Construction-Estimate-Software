@@ -1,10 +1,14 @@
 // Small helpers of the route map input form.
-import { RETURN_TO_FORM_FLAG, ROUTE_MAP_STORAGE_KEYS } from "./formConstants";
+import { INSET_STORAGE_KEY, PHOTOS_STORAGE_KEY, RETURN_TO_FORM_FLAG } from "../route-map-preview/engine/constants";
+import { ROUTE_MAP_STORAGE_KEYS } from "./formConstants";
 
+// Removes everything saved for the current route map (record, photos, khasra image)
 export const clearSavedRouteMap = () => {
   try {
     ROUTE_MAP_STORAGE_KEYS.forEach((k) => localStorage.removeItem(k));
     sessionStorage.removeItem(RETURN_TO_FORM_FLAG);
+    sessionStorage.removeItem(PHOTOS_STORAGE_KEY);
+    sessionStorage.removeItem(INSET_STORAGE_KEY);
   } catch {}
 };
 

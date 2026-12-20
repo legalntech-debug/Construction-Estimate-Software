@@ -2,9 +2,12 @@
 // Route Map / Location Plan - input form.
 //
 // Folder layout:
-//   page.tsx                          form state, validation and the hand over to /route-map-preview
-//   formTypes.ts / formConstants.ts   shared types and constants
-//   formHelpers.ts                    coordinate validation and storage clean-up
+//   page.tsx                          form state, validation and the hand over to the final view
+//   formConstants.ts / formHelpers.ts constants, coordinate validation and storage clean-up
+//   hooks/useMapFeatures.ts           loads the roads around the property
+//   hooks/useLocationPlan.ts          plot outline, angle, main road, route from the form and the roads
+//   components/LocationPlanEditor.tsx the two maps (satellite view, location plan) with simple buttons to fix them
+//   components/PhotoUploader.tsx      site photos and khasra image
 //   components/ClientFeeFields.tsx    case type, fee, client and representative
 //   components/GeoCoordinateSection.tsx  latitude / longitude
 //   components/BoundariesSection.tsx  four boundaries and side lengths
@@ -13,19 +16,14 @@ import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { isRealRef, isNameAddressChangeMajor } from "@/lib/estimateRules";
-import type { Boundaries } from "./formTypes";
-import {
-  BOUNDARY_ROWS,
-  CLIENT_FIELDS_PREF_KEY,
-  EMPTY_BOUNDARIES,
-  HISTORY_ACTION_TYPE,
-  PREVIEW_LOCATION_BOUND_KEYS,
-  PREVIEW_OWNED_KEYS,
-  RETURN_TO_FORM_FLAG,
-  ROUTE_MAP_STORAGE_KEYS,
-  ROUTE_MAP_TYPE,
-} from "./formConstants";
+import type { Boundaries, LayoutData } from "../route-map-preview/engine/types";
+import { EMPTY_DIMS, RETURN_TO_FORM_FLAG, ROUTE_MAP_TYPE } from "../route-map-preview/engine/constants";
+import { ringCenter, sidesArea } from "../route-map-preview/engine/plotShape";
+import { BOUNDARY_ROWS, CLIENT_FIELDS_PREF_KEY, HISTORY_ACTION_TYPE, LAYOUT_KEYS, ROUTE_MAP_STORAGE_KEYS } from "./formConstants";
 import { clearSavedRouteMap, isValidLatitude, isValidLongitude, sanitizeCoordinate } from "./formHelpers";
+import { useLocationPlan } from "./hooks/useLocationPlan";
+import LocationPlanEditor from "./components/LocationPlanEditor";
+import PhotoUploader from "./components/PhotoUploader";
 import ClientFeeFields from "./components/ClientFeeFields";
 import GeoCoordinateSection from "./components/GeoCoordinateSection";
 import BoundariesSection from "./components/BoundariesSection";
@@ -43,9 +41,15 @@ export default function RouteMapInputPage() {
   const [plotArea, setPlotArea] = useState("");
   const [latitude, setLatitude] = useState("");
   const [longitude, setLongitude] = useState("");
-  const [boundaries, setBoundaries] = useState<Boundaries>(EMPTY_BOUNDARIES);
+  const [boundaries, setBoundaries] = useState<Boundaries>(EMPTY_DIMS);
   // Optional length (ft) of every plot side, drawn as dimension lines on the preview sheet
-  const [sideDims, setSideDims] = useState<Boundaries>(EMPTY_BOUNDARIES);
+  const [sideDims, setSideDims] = useState<Boundaries>(EMPTY_DIMS);
+  // Location plan set up in the editor (plot outline, route, views ...), saved with the record
+  const [layout, setLayout] = useState<LayoutData>({});
+  // True once the user typed the plot area by hand; otherwise it follows the side lengths
+  const [plotAreaManual, setPlotAreaManual] = useState(false);
+  // Changing the key starts the photo uploader again (after "Clear Data")
+  const [uploaderKey, setUploaderKey] = useState(0);
   const [feeMode, setFeeMode] = useState("AUTO");
   const [manualFee, setManualFee] = useState<number>(0);
   const [registeredFee, setRegisteredFee] = useState<number>(0);
@@ -110,8 +114,14 @@ export default function RouteMapInputPage() {
       setPlotArea(parsed.plot_area?.toString() || "");
       setLatitude(parsed.latitude?.toString() || "");
       setLongitude(parsed.longitude?.toString() || "");
-      setBoundaries({ ...EMPTY_BOUNDARIES, ...(parsed.boundaries || {}) });
-      setSideDims({ ...EMPTY_BOUNDARIES, ...(parsed.side_dims || {}) });
+      setBoundaries({ ...EMPTY_DIMS, ...(parsed.boundaries || {}) });
+      setSideDims({ ...EMPTY_DIMS, ...(parsed.side_dims || {}) });
+      setPlotAreaManual(parsed.plot_area_auto === false);
+      const restoredLayout: Record<string, unknown> = {};
+      LAYOUT_KEYS.forEach((k) => {
+        if (parsed[k] !== undefined) restoredLayout[k] = parsed[k];
+      });
+      setLayout(restoredLayout as LayoutData);
       setSelectedClientName(parsed.client_name || parsed.selected_client_name || "");
       setRepresentative(parsed.representative || "");
       // A restored record that already has client details must show them
@@ -119,7 +129,7 @@ export default function RouteMapInputPage() {
       setFeeMode(parsed.fee_mode || "AUTO");
       if (parsed.fee_amount) setManualFee(parsed.fee_amount);
     } catch (e) {
-      
+      console.error("Failed to parse saved route map data:", e);
     }
   }, []);
 
@@ -130,7 +140,7 @@ export default function RouteMapInputPage() {
         .select("client_name, representative_name");
 
       if (error) {
-        
+        console.error("Error fetching clients:", error);
         return;
       }
 
@@ -172,8 +182,17 @@ export default function RouteMapInputPage() {
   const handlePlotAreaChange = (val: string) => {
     const cleanVal = val.replace(/[^0-9.]/g, "");
     const parts = cleanVal.split(".");
-    setPlotArea(parts.length > 2 ? parts[0] + "." + parts.slice(1).join("") : cleanVal);
+    const next = parts.length > 2 ? parts[0] + "." + parts.slice(1).join("") : cleanVal;
+    setPlotArea(next);
+    // A value typed by hand is kept; an empty field follows the side lengths again
+    setPlotAreaManual(next !== "");
   };
+
+  // The plot area is calculated when the side lengths are entered (unless it was typed by hand)
+  const lengthsArea = Math.round(sidesArea(sideDims));
+  useEffect(() => {
+    if (!plotAreaManual && lengthsArea > 0) setPlotArea(String(lengthsArea));
+  }, [plotAreaManual, lengthsArea]);
 
   // Accepts a pasted "lat, long" pair (as copied from Google Maps) in either coordinate field
   const handleCoordinateChange = (field: "lat" | "lng", val: string) => {
@@ -256,7 +275,7 @@ export default function RouteMapInputPage() {
       String(storedData.client_name || "").trim() === String(selectedClientName || "").trim() &&
       String(storedData.representative || "").trim() === String(representative || "").trim() &&
       JSON.stringify(storedData.boundaries || {}) === JSON.stringify(cleanBoundaries) &&
-      JSON.stringify({ ...EMPTY_BOUNDARIES, ...(storedData.side_dims || {}) }) === JSON.stringify(cleanSideDims);
+      JSON.stringify({ ...EMPTY_DIMS, ...(storedData.side_dims || {}) }) === JSON.stringify(cleanSideDims);
 
     // Same business rule as the estimate flow (shared helper): name OR address changed beyond the limit => NEW record.
     // A new record must not inherit the old id / ref no, otherwise the preview would treat it as already paid.
@@ -299,32 +318,28 @@ export default function RouteMapInputPage() {
         created_at: new Date().toISOString(),
       }]);
 
-      if (historyError) {}
+      if (historyError) console.error("Error writing route map history:", historyError.message);
     }
 
-    // Carry the preview page fields over when the same record is generated again
-    const carried: Record<string, unknown> = {};
-    if (!needsNewRef) {
-      const coordsChanged =
-        String(storedData.latitude || "").trim() !== latitude.trim() || String(storedData.longitude || "").trim() !== longitude.trim();
-      PREVIEW_OWNED_KEYS.forEach((k) => {
-        if (storedData[k] !== undefined) carried[k] = storedData[k];
-      });
-      if (!coordsChanged) {
-        PREVIEW_LOCATION_BOUND_KEYS.forEach((k) => {
-          if (storedData[k] !== undefined) carried[k] = storedData[k];
-        });
-      }
-      // The signature time stays the same unless something on the form changed
-      if (isSame && storedData.generated_at) carried.generated_at = storedData.generated_at;
-    }
+    // Everything of the location plan is saved ready to draw: the final view does not search or calculate anything.
+    // Landmarks get their outline, the plot gets its final ring, and the adjusted position is kept when the plot was moved.
+    const finalLandmarks = (layout.landmarks || []).map((lm) => ({
+      ...lm,
+      ring: plan.landmarkShapes.find((shape) => shape.id === lm.id)?.ring ?? lm.ring,
+    }));
+    // The signature time stays the same unless something on the form changed
+    const keepStamp = isSame && storedData.generated_at ? { generated_at: storedData.generated_at } : {};
 
     const routeMapData = {
-      ...carried,
+      ...layout,
+      ...keepStamp,
+      landmarks: finalLandmarks,
+      plot_ring: plan.plotRing,
+      site_adjusted: plan.manualRing ? ringCenter(plan.manualRing) : null,
       ref_no: finalRefNo,
       // Detach from the old record when this is a new route map (major name/address change)
       id: needsNewRef ? null : (storedData.id || null),
-      // Tells the preview page that the decision is already made: new ref no + new payment required
+      // Tells the final view that the decision is already made: new ref no + new payment required
       force_new_ref: majorChange,
       new_ref_reason: majorChange ? "NAME_ADDRESS_CHANGED" : null,
       previous_ref_no: majorChange ? storedData.ref_no : null,
@@ -333,6 +348,7 @@ export default function RouteMapInputPage() {
       representative,
       property_address: propertyAddress,
       plot_area: plotArea,
+      plot_area_auto: !plotAreaManual,
       latitude: latitude.trim(),
       longitude: longitude.trim(),
       boundaries: cleanBoundaries,
@@ -348,6 +364,9 @@ export default function RouteMapInputPage() {
     router.push("/route-map-preview");
   };
 
+  // Plot outline, angle, main road and route, prepared from the form (shown in the editor, saved on Generate)
+  const plan = useLocationPlan({ latitude, longitude, boundaries, sideDims, plotArea, layout, setLayout });
+
   const handleClear = () => {
     clearSavedRouteMap();
     setCustomerName("");
@@ -355,8 +374,11 @@ export default function RouteMapInputPage() {
     setPlotArea("");
     setLatitude("");
     setLongitude("");
-    setBoundaries(EMPTY_BOUNDARIES);
-    setSideDims(EMPTY_BOUNDARIES);
+    setBoundaries(EMPTY_DIMS);
+    setSideDims(EMPTY_DIMS);
+    setLayout({});
+    setPlotAreaManual(false);
+    setUploaderKey((k) => k + 1);
     setSelectedClientName("");
     setRepresentative("");
   };
@@ -467,6 +489,13 @@ export default function RouteMapInputPage() {
             />
             <span className="absolute right-2 text-black font-bold text-[9px] sm:text-base pointer-events-none">SQ. FT</span>
           </div>
+          <p className="text-[10px] sm:text-xs normal-case text-gray-600 mt-1">
+            {!plotAreaManual && lengthsArea > 0
+              ? `Calculated from the side lengths (${lengthsArea} sq. ft). Type a value to change it.`
+              : plotAreaManual && lengthsArea > 0 && Math.abs(lengthsArea - (parseFloat(plotArea) || 0)) / lengthsArea > 0.1
+              ? `Different from the side lengths (${lengthsArea} sq. ft). The plot box on the map follows the side lengths.`
+              : "Enter the area, or enter the four side lengths below and the area is calculated."}
+          </p>
         </div>
       </div>
 
@@ -485,6 +514,12 @@ export default function RouteMapInputPage() {
         handleBoundaryChange={handleBoundaryChange}
         handleSideDimChange={handleSideDimChange}
       />
+
+      {/* Location plan: the two maps, checked and fixed here; the final view only shows the result */}
+      {isGeoFilled && plan.valid && plan.site && (
+        <LocationPlanEditor plan={plan} layout={layout} setLayout={setLayout} boundaries={boundaries} sideDims={sideDims} plotArea={plotArea} />
+      )}
+      <PhotoUploader key={uploaderKey} />
 
       {/* Action Buttons */}
       <div className="flex flex-col sm:flex-row gap-4 border-t border-black pt-4 mt-4">

@@ -1,5 +1,8 @@
 "use client";
 
+import { useSignChoice } from "@/lib/useSignChoice";
+import SignChoiceBar from "@/components/SignChoiceBar";
+import SignBlock from "@/components/SignBlock";
 import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
@@ -87,6 +90,7 @@ export default function ExtensionEstimatePreviewPage() {
   const [legalText, setLegalText] = useState("WE PROVIDE TECHNICAL SERVICES INCLUDING CONSTRUCTION ESTIMATION, BUILDING PLANNING AND DESIGN, BUILDING PERMISSION AND PLAN APPROVAL, SITE LAYOUT .");
   const [disclaimerText, setDisclaimerText] = useState("This estimation is provided purely as a tentative budgetary guide for informational purposes at the request of the customer to understand the potential scope and incurred costs of the house/bungalow. It is not a binding commercial contract, a fixed-price quotation, or a guaranteed construction cost, as final expenses may vary significantly due to market fluctuations in material prices (e.g., steel, cement), unforeseen site-specific conditions, design changes, and local regulatory requirements. Before initiating any financial commitments, the customer is strictly advised to conduct a detailed site inspection and consult with qualified structural engineers and contractors to obtain finalized site-specific BOQs and quotes. The estimator bears no financial or legal liability for any budget shortfalls, cost overruns, or discrepancies that may arise during actual construction, and the use of this document for any financial or institutional application remains the sole responsibility of the customer. This document is valid for 60 days from the date of issue.");
   const [signatureDetails, setSignatureDetails] = useState<string | null>(null);
+  const sc = useSignChoice("extension");
   const userCategory = (currentUser?.user_type || 'INDIVIDUAL USER').toUpperCase();
   const [isFinalized, setIsFinalized] = useState(false);
   
@@ -1480,25 +1484,16 @@ export default function ExtensionEstimatePreviewPage() {
                       <p className="text-[8px] mt-1 text-gray-500 font-bold text-center">SCAN TO VERIFY</p>
                     </div>
 
-                    <div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
+                    {sc.mode === "DIGITAL" && (
+<div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
                       <p className="font-bold border-b border-blue-200 mb-1">✓ VERIFIED SIGNATURE</p>
                       <p className="font-bold">Er. J.TOMAR</p>
                       <p className="mt-1 break-words">{signatureDetails || "Digitally Verified & Approved"}</p>
                     </div>
+)}
                   </div>
 
-                  {/* ✅ Manual Signature Image (Jayant Tomar) */}
-                  <div className="flex justify-center items-center mt-3 mb-1">
-                    <img 
-                      src="/signature-jayant-tomar.png" 
-                      alt="Authorised Signatory" 
-                      className="h-24 w-auto object-contain mix-blend-multiply" 
-                    />
-                  </div>
-
-                  <div className="border-t border-black pt-2 mt-2 text-center">
-                    <p className="font-bold text-sm">AUTHORISED SIGNATORY</p>
-                  </div>
+                  <SignBlock sc={sc} />
                 </>
               ) : (
                 <div className="h-28"></div>
@@ -1509,7 +1504,8 @@ export default function ExtensionEstimatePreviewPage() {
       </table>
 
       {/* ✅ NEW: PaymentBanner Component (Dynamic Pricing + Buttons) */}
-      <PaymentBanner
+      {!useCustomLetterhead && (isPaid || isAlreadyPaid || userCategory === 'ADMIN') && <SignChoiceBar sc={sc} />}
+<PaymentBanner
         isPaid={isPaid}
         isAlreadyPaid={isAlreadyPaid}
         userCategory={userCategory}

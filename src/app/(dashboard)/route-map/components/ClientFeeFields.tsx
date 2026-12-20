@@ -1,6 +1,6 @@
 "use client";
 // Case type, fee, client name and representative row of the input form.
-import { ROUTE_MAP_TYPE } from "../formConstants";
+import { ROUTE_MAP_TYPE } from "../../route-map-preview/engine/constants";
 import EyeIcon from "./EyeIcon";
 
 interface ClientFeeFieldsProps {

@@ -1,9 +1,22 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import DocumentScanner from "@/components/DocumentScanner";
+import {
+  ItemOverrides,
+  OverrideMode,
+  isLumpSumItem,
+  sanitizeOverrides,
+  areaForItem,
+  getSlabWeights,
+  LS_WEIGHT_KEY,
+} from "@/lib/remainingWorkAlloc";
+
+// localStorage keys used by the remaining-work flow (input page <-> preview page)
+const PREVIEW_STORAGE_KEY = "estimatePreview";
+const LEGACY_STORAGE_KEY = "estimateData";
 
 const DEFAULT_FLOORS = ["GROUND FLOOR"];
 const EXTRA_FLOORS = [
@@ -95,42 +108,85 @@ export default function RemainingWorkEstimateInputPage() {
   const [registeredFee, setRegisteredFee] = useState<number>(0);
   const [totalBuiltUpArea, setTotalBuiltUpArea] = useState(0);
   const [, setCurrentRefNo] = useState("");
+  const [itemOverrides, setItemOverrides] = useState<ItemOverrides>({});
+  const goingToPreviewRef = useRef(false);
+  const isMountedRef = useRef(false);
+
+  // Keep the entered data while the user moves between this form and the preview.
+  // It is cleared only when the user leaves the flow (dashboard or any other page).
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      setTimeout(() => {
+        if (!isMountedRef.current && !goingToPreviewRef.current) {
+          try {
+            localStorage.removeItem(PREVIEW_STORAGE_KEY);
+            localStorage.removeItem(LEGACY_STORAGE_KEY);
+          } catch {}
+        }
+      }, 0);
+    };
+  }, []);
 
   useEffect(() => {
-    const savedData = localStorage.getItem("estimateData") || localStorage.getItem("estimatePreview");
-    if (savedData) {
+    // The preview key is the most recent one; the legacy key may belong to another estimate flow
+    const readSaved = (key: string) => {
       try {
-        const parsed = JSON.parse(savedData);
-        if (parsed.ref_no) setCurrentRefNo(parsed.ref_no);
-        setCustomerName(parsed.customer_name || "");
-        setPropertyAddress(parsed.property_address || "");
-        setPlotArea(parsed.plot_area?.toString() || "");
-        setSelectedClientName(parsed.client_name || parsed.selected_client_name || "");
-        setRepresentative(parsed.representative || "");
-        
-        const loadedRate = Number(parsed.rate_per_sqft) || 0;
-        setRate(loadedRate);
-
-        setFeeMode(parsed.fee_mode || "AUTO");
-        if (parsed.fee_amount) setManualFee(parsed.fee_amount);
-        if (parsed.floor_details) {
-          setFloorData(parsed.floor_details);
-          setSelectedFloors(Object.keys(parsed.floor_details));
-          const totalArea = Object.values(parsed.floor_details).reduce(
-            (sum: number, f: any) => sum + Number(f.area || 0), 0
-          );
-          setTotalBuiltUpArea(Number(totalArea));
-          setAmount(Number(totalArea) * loadedRate);
-        }
-        if (parsed.selected_items && Array.isArray(parsed.selected_items)) {
-          setSelectedItems(parsed.selected_items);
-        }
-        if (parsed.floor_wise_items) {
-          setFloorWiseItems(parsed.floor_wise_items);
-        }
-      } catch (e) {
-        
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        const type = String(parsed?.estimate_type || "");
+        return !type || /remaining/i.test(type) ? parsed : null;
+      } catch {
+        return null;
       }
+    };
+    const parsed = readSaved(PREVIEW_STORAGE_KEY) || readSaved(LEGACY_STORAGE_KEY);
+    if (!parsed) return;
+
+    if (parsed.ref_no) setCurrentRefNo(parsed.ref_no);
+    setCustomerName(parsed.customer_name || "");
+    setPropertyAddress(parsed.property_address || "");
+    setPlotArea(parsed.plot_area?.toString() || "");
+    const clientName = parsed.client_name || parsed.selected_client_name || "";
+    setSelectedClientName(clientName);
+    setRepresentative(parsed.representative || "");
+
+    const loadedRate = Number(parsed.rate_per_sqft) || 0;
+    setRate(loadedRate);
+
+    setFeeMode(parsed.fee_mode || "AUTO");
+    if (parsed.fee_amount) setManualFee(Number(parsed.fee_amount));
+
+    // Registered fee is not stored in the preview data, so it is fetched again for AUTO fee mode
+    if (clientName) {
+      supabase.from("clients").select("estimate_fee").eq("client_name", clientName).maybeSingle()
+        .then(({ data }) => setRegisteredFee(data?.estimate_fee || 0));
+    }
+
+    if (parsed.floor_details) {
+      setFloorData(parsed.floor_details);
+      const floors = Array.isArray(parsed.selected_floors) && parsed.selected_floors.length > 0
+        ? parsed.selected_floors
+        : Object.keys(parsed.floor_details);
+      setSelectedFloors(floors);
+      setTempSelectedFloors(floors);
+      const totalArea = Object.values(parsed.floor_details).reduce(
+        (sum: number, f: any) => sum + Number(f.area || 0), 0
+      );
+      setTotalBuiltUpArea(Number(totalArea));
+      setAmount(Number(totalArea) * loadedRate);
+    }
+    if (parsed.selected_items && Array.isArray(parsed.selected_items)) {
+      setSelectedItems(parsed.selected_items);
+      setTempSelectedItems(parsed.selected_items);
+    }
+    if (parsed.floor_wise_items) {
+      setFloorWiseItems(parsed.floor_wise_items);
+    }
+    if (parsed.item_overrides) {
+      setItemOverrides(sanitizeOverrides(parsed.item_overrides));
     }
   }, []);
 
@@ -286,13 +342,39 @@ export default function RemainingWorkEstimateInputPage() {
     return (longer.length - distance) / longer.length;
   };
 
+  // Items chosen on at least one selected floor (basis for the custom rate / amount panel)
+  const activeItemIds: string[] = AVAILABLE_CORE_ITEMS
+    .map((i) => i.id)
+    .filter((id) => selectedFloors.some((f) => (floorWiseItems[f] || selectedItems).includes(id)));
+  const areaFor = (id: string) => areaForItem(id, selectedFloors, floorWiseItems, floorData, selectedItems);
+  const slabWeights = getSlabWeights(rate);
+
+  const setOverride = (id: string, mode: OverrideMode, value?: number) => {
+    setItemOverrides((prev) => {
+      const next = { ...prev };
+      if (mode === "AUTO") delete next[id];
+      else next[id] = { mode, value: mode === "RATE" || mode === "AMOUNT" ? value ?? prev[id]?.value ?? 0 : undefined };
+      return next;
+    });
+  };
+
+  const fixedByOverridesLive = activeItemIds.reduce((sum, id) => {
+    const ov = itemOverrides[id];
+    if (ov?.mode === "RATE") return sum + (Number(ov.value) || 0) * areaFor(id);
+    if (ov?.mode === "AMOUNT") return sum + (Number(ov.value) || 0);
+    return sum;
+  }, 0);
+
   const handleGenerate = async () => {
     if (!selectedClientName.trim() || !representative.trim()) {
       alert("Validation Error: Please select both Client Name and Representative.");
       return;
     }
 
-    const storedData = JSON.parse(localStorage.getItem("estimateData") || localStorage.getItem("estimatePreview") || "{}");
+    let storedData: any = {};
+    try {
+      storedData = JSON.parse(localStorage.getItem(PREVIEW_STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY) || "{}");
+    } catch {}
     const plotAreaNum = parseFloat(plotArea.toString().replace(/,/g, '')) || 0;
     
     if (!customerName.trim() || !propertyAddress.trim() || !plotArea || rate <= 0 || Object.keys(floorData).length === 0) {
@@ -306,6 +388,19 @@ export default function RemainingWorkEstimateInputPage() {
         alert(`Validation Error: Floor "${floor}" area (${floorArea} SQ.FT) exceeds Plot Area (${plotAreaNum} SQ.FT). Cannot generate estimate.`);
         return;
       }
+    }
+
+    // Custom rate / amount checks (items that are not selected on any floor are dropped)
+    const cleanOverrides = sanitizeOverrides(itemOverrides, activeItemIds);
+    const fixedByOverrides = activeItemIds.reduce((sum, id) => {
+      const ov = cleanOverrides[id];
+      if (ov?.mode === "RATE") return sum + (ov.value || 0) * areaFor(id);
+      if (ov?.mode === "AMOUNT") return sum + (ov.value || 0);
+      return sum;
+    }, 0);
+    if (fixedByOverrides > amount + 1) {
+      alert(`Validation Error: Custom rate / amount items (₹${Math.round(fixedByOverrides).toLocaleString("en-IN")}) exceed the Total Amount (₹${Math.round(amount).toLocaleString("en-IN")}).`);
+      return;
     }
 
     const { data: { user } } = await supabase.auth.getUser();
@@ -344,6 +439,7 @@ export default function RemainingWorkEstimateInputPage() {
       selected_floors: selectedFloors,
       selected_items: selectedItems,
       floor_wise_items: floorWiseItems,
+      item_overrides: cleanOverrides,
       floor_details: cleanedFloorDetails,
       total_builtup_area: totalBuiltUpArea,
       rate_per_sqft: rate,
@@ -362,7 +458,8 @@ export default function RemainingWorkEstimateInputPage() {
       window_count: windowCount,
     };
     
-    localStorage.setItem("estimatePreview", JSON.stringify(estimateData));
+    localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(estimateData));
+    goingToPreviewRef.current = true; // the saved data must survive this navigation
     router.push("/remaining-work-estimate-preview"); 
   };
   
@@ -381,6 +478,7 @@ export default function RemainingWorkEstimateInputPage() {
     setTotalBuiltUpArea(0);
     setSelectedItems(AVAILABLE_CORE_ITEMS.map(i => i.id));
     setFloorWiseItems({ "GROUND FLOOR": AVAILABLE_CORE_ITEMS.map(i => i.id) });
+    setItemOverrides({});
     window.location.reload();
   };
 
@@ -420,7 +518,7 @@ export default function RemainingWorkEstimateInputPage() {
             <option value="MANUAL">MANUAL</option>
           </select>
           {feeMode === "MANUAL" && (
-            <input type="number" placeholder="ENTER FEE" className="w-full border border-black p-1.5 mt-1 text-center text-xs sm:text-lg" onChange={(e) => setManualFee(Number(e.target.value))} />
+            <input type="number" placeholder="ENTER FEE" value={manualFee || ""} className="w-full border border-black p-1.5 mt-1 text-center text-xs sm:text-lg" onChange={(e) => setManualFee(Number(e.target.value))} />
           )}
         </div>
         <div className="col-span-1">
@@ -556,6 +654,67 @@ export default function RemainingWorkEstimateInputPage() {
             })}
         </div>
       </div>
+
+      {/* Custom rate / amount per item (optional) */}
+      {isPlotFilled && totalBuiltUpArea > 0 && activeItemIds.length > 0 && (
+        <details className="mt-4 border border-black">
+          <summary className="cursor-pointer bg-gray-100 p-2.5 font-bold text-xs sm:text-lg">
+            ITEM-WISE RATE / AMOUNT (OPTIONAL) {Object.keys(sanitizeOverrides(itemOverrides, activeItemIds)).length > 0 ? `- ${Object.keys(sanitizeOverrides(itemOverrides, activeItemIds)).length} CUSTOM` : ""}
+          </summary>
+          <div className="p-2 sm:p-3 text-xs sm:text-sm normal-case">
+            <p className="mb-2 text-gray-700">
+              AUTO = standard rate. RATE = your own rate per sq.ft of built-up area. AMOUNT = fixed lump sum.
+              BALANCE = lump-sum item that takes the remaining budget (e.g. Lift, Modular Kitchen).
+            </p>
+            <div className="max-h-[360px] overflow-auto">
+              {activeItemIds.map((id) => {
+                const label = AVAILABLE_CORE_ITEMS.find((i) => i.id === id)?.label || id;
+                const ov = itemOverrides[id];
+                const mode: OverrideMode = ov?.mode || "AUTO";
+                const isLS = isLumpSumItem(id);
+                const noShare = isLS && mode === "AUTO" && !(slabWeights[LS_WEIGHT_KEY[id]] > 0);
+                return (
+                  <div key={id} className="grid grid-cols-12 items-center gap-2 border-b border-gray-300 py-1.5">
+                    <span className="col-span-12 sm:col-span-5 font-semibold uppercase">{label}</span>
+                    <select
+                      className="col-span-6 sm:col-span-3 border border-black p-1 uppercase"
+                      value={mode}
+                      onChange={(e) => setOverride(id, e.target.value as OverrideMode)}
+                    >
+                      <option value="AUTO">AUTO</option>
+                      <option value="RATE">RATE / SQ.FT</option>
+                      <option value="AMOUNT">FIXED AMOUNT</option>
+                      {isLS && <option value="BALANCE">BALANCE</option>}
+                    </select>
+                    {(mode === "RATE" || mode === "AMOUNT") ? (
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder={mode === "RATE" ? "RATE" : "AMOUNT"}
+                        value={ov?.value || ""}
+                        onChange={(e) => setOverride(id, mode, parseFloat(e.target.value) || 0)}
+                        className="col-span-6 sm:col-span-4 border border-black p-1 text-center"
+                      />
+                    ) : (
+                      <span className="col-span-6 sm:col-span-4 text-gray-500">
+                        {mode === "BALANCE" ? "TAKES REMAINING BUDGET" : noShare ? "NO STANDARD SHARE AT THIS RATE - USE BALANCE / AMOUNT" : ""}
+                      </span>
+                    )}
+                    {mode === "RATE" && (ov?.value || 0) > 0 && (
+                      <span className="col-span-12 text-right text-gray-600">
+                        {areaFor(id)} SQ.FT x {ov?.value} = ₹{Math.round(areaFor(id) * (ov?.value || 0)).toLocaleString("en-IN")}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className={`mt-2 font-bold ${fixedByOverridesLive > amount + 1 ? "text-red-600" : "text-black"}`}>
+              CUSTOM ITEMS TOTAL: ₹{Math.round(fixedByOverridesLive).toLocaleString("en-IN")} / TOTAL AMOUNT: ₹{Math.round(amount).toLocaleString("en-IN")}
+            </p>
+          </div>
+        </details>
+      )}
 
       {/* Summary Calculation Bar */}
       <div className={`grid grid-cols-2 sm:grid-cols-5 mb-3 mt-4 items-center gap-2 ${totalBuiltUpArea <= 0 ? 'opacity-50 pointer-events-none' : ''}`}>

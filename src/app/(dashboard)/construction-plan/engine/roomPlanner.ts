@@ -2233,6 +2233,107 @@ function addDressingToBigBedrooms(roomsIn: FloorRoom[]): FloorRoom[] {
   return rooms;
 }
 
+
+/* v23: ATTACHED TOILET + DRESSING = bedroom ki POORI DEPTH (side wall ke saath poora column).
+   Pehle upper floor par toilet 5.3 x 7 corner me aata tha aur uske aage / peeche 4-5 ft ki bekaar patti bachti thi (toilet ka darwaza usi patti me khulta tha).
+   Rule:
+   (1) Ground ka attached toilet usi bedroom ke andar ho to upper toilet SAME x,y,size par (plumbing stack seedhi line me - duct / soil pipe ek hi jagah).
+   (2) Toilet ke aage / peeche ki patti >= 3.4 ft (area >= 18 sq.ft) ho to DRESSING banta hai; toilet ka darwaza dressing me khulta hai,
+       dressing ka darwaza bedroom me (bedroom -> dressing -> toilet).
+   (3) Stack na ho to toilet thoda badh kar (max 8 ft) dressing ke liye >= 3.4 ft chhodta hai; patti chhoti (< 3.4) ho to toilet wo jagah le leta hai (max 9.5 ft).
+   Bedroom ka apna darwaza kabhi block nahi hota; carpet >= 110 sq.ft. */
+function fillWetColumn(roomsIn: FloorRoom[], G: GroundWetStack | null): FloorRoom[] {
+  const all = roomsIn as any[];
+  if (all.some(r => /PARKING/.test(String(r.name)))) return roomsIn;
+  type Rc = { x: number; y: number; w: number; h: number };
+  const ovl = (a: Rc, b: Rc) => Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.05 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.05;
+  const beds = all.filter(r => /BEDROOM/.test(String(r.name)) && !r.isSubRoom && !r.subZoneOf);
+  let serial = 960;
+  for (const B of beds) {
+    const subs = () => all.filter(t => t !== B && (t.attachedTo === B.id || t.subZoneOf === B.id));
+    const T: any = subs().find(t => t.name === 'ATTACHED TOILET');
+    if (!T || T.ductContinuesFromGround || /STACKED_OVER/.test(String(T.placementRule || ''))) continue;
+    if (subs().some(t => /DRESSING|DUCT/.test(String(t.name)))) continue;
+    const atLeft = Math.abs(T.x - B.x) < 0.3, atRight = Math.abs(T.x + T.w - (B.x + B.w)) < 0.3;
+    if (!atLeft && !atRight) continue;
+    const bedDoorClash = (r: Rc) => (B.doors || []).some((d: any) => {
+      if (d.renderSymbol === false) return false;
+      const d0 = (d.wall === 'TOP' || d.wall === 'BOTTOM' ? B.x : B.y) + (d.offsetFeet || 0), d1 = d0 + (d.widthFeet || 3);
+      if (d.wall === 'TOP' && Math.abs(r.y - B.y) < 0.1) return Math.min(d1, r.x + r.w) - Math.max(d0, r.x) > -0.3;
+      if (d.wall === 'BOTTOM' && Math.abs(r.y + r.h - (B.y + B.h)) < 0.1) return Math.min(d1, r.x + r.w) - Math.max(d0, r.x) > -0.3;
+      if (d.wall === 'LEFT' && Math.abs(r.x - B.x) < 0.1) return Math.min(d1, r.y + r.h) - Math.max(d0, r.y) > -0.3;
+      if (d.wall === 'RIGHT' && Math.abs(r.x + r.w - (B.x + B.w)) < 0.1) return Math.min(d1, r.y + r.h) - Math.max(d0, r.y) > -0.3;
+      return false;
+    });
+    const snap = { x: T.x, y: T.y, w: T.w, h: T.h, rule: T.placementRule, doors: JSON.parse(JSON.stringify(T.doors || [])) };
+
+    // (1) ground toilet ke upar SAME x,y,size
+    let aligned = false;
+    const A = G && G.att;
+    if (A && A.x >= B.x - 0.05 && A.x + A.w <= B.x + B.w + 0.05 && A.y >= B.y - 0.05 && A.y + A.h <= B.y + B.h + 0.05 &&
+        (Math.abs(A.x - B.x) < 0.3 || Math.abs(A.x + A.w - (B.x + B.w)) < 0.3) && A.w >= 4.5 && A.h >= 5) {
+      const trial: Rc = { x: A.x, y: A.y, w: A.w, h: A.h };
+      if (!all.some(o => o !== B && o !== T && ovl(o, trial)) && !bedDoorClash(trial) && B.w - A.w >= 9) {
+        T.x = Number(A.x.toFixed(3)); T.y = Number(A.y.toFixed(3)); T.w = Number(A.w.toFixed(3)); T.h = Number(A.h.toFixed(3));
+        T.areaPerRoom = Number((T.w * T.h).toFixed(2));
+        T.placementRule = 'STACKED_OVER_GROUND_TOILET'; T.stackAlignedToGround = true;
+        aligned = true;
+      }
+    }
+
+    // (2) toilet ke aage / peeche ki patti (column)
+    const colX = T.x, colW = T.w;
+    const mkGap = (up: boolean): Rc => up ? { x: colX, y: B.y, w: colW, h: T.y - B.y } : { x: colX, y: T.y + T.h, w: colW, h: B.y + B.h - (T.y + T.h) };
+    const gapOk = (g: Rc) => g.h > 0.05 && !all.some(o => o !== B && o !== T && ovl(o, g)) && !bedDoorClash(g);
+    const gUp = mkGap(true), gDn = mkGap(false);
+    const cands = [{ up: true, g: gUp }, { up: false, g: gDn }].filter(c => gapOk(c.g)).sort((a, b) => b.g.h - a.g.h);
+    const subArea = () => subs().reduce((a, t) => a + t.w * t.h, 0);
+    let dressed = false;
+    if (cands.length) {
+      const { up } = cands[0]; let gh = cands[0].g.h;
+      if (!aligned && T.w >= 4.5) {
+        // stack nahi -> toilet itna badhao ki dressing ke liye >= 3.4 ft bache (toilet max 8 ft)
+        const want = Math.min(8, Math.max(T.h, Math.min(7, T.h + gh - 3.4)));
+        const d = Number((want - T.h).toFixed(3));
+        if (d > 0.1) { if (up) T.y = Number((T.y - d).toFixed(3)); T.h = Number((T.h + d).toFixed(3)); gh -= d; T.areaPerRoom = Number((T.w * T.h).toFixed(2)); }
+      }
+      const dh = Math.floor(Math.min(7, gh) * 4) / 4;
+      if (dh >= 3.4 && dh * T.w >= 18 && B.w * B.h - subArea() - dh * T.w >= 110) {
+        const dy = up ? T.y - dh : T.y + T.h;
+        all.push(makeRoom('DRESSING', serial++, T.x, dy, T.w, dh, {
+          dimensionsFitted: true, attachedTo: B.id, subZoneOf: B.id, isSubRoom: true, placementRule: 'DRESSING_IN_FULL_DEPTH_WET_COLUMN',
+          doors: [{ id: `dress_door_col_${B.id}`, wall: atLeft ? 'RIGHT' : 'LEFT', widthFeet: 2.5, offsetFeet: Number(Math.max(0.4, (dh - 2.5) / 2).toFixed(2)), doorType: 'INTERNAL', renderSymbol: true, swingInside: true }],
+        }));
+        // toilet ka darwaza dressing me khule (bedroom -> dressing -> toilet)
+        const td = (T.doors || []).find((d: any) => d.doorType === 'TOILET') || (T.doors || [])[0];
+        if (td) { td.wall = up ? 'TOP' : 'BOTTOM'; td.offsetFeet = Number(Math.max(0.4, Math.min(T.w - (td.widthFeet || 2.5) - 0.4, td.offsetFeet ?? 0.75)).toFixed(2)); }
+        dressed = true;
+      } else if (!aligned) {
+        // patti chhoti: toilet wo jagah le le (max 9.5 ft) - bekaar gap na bache
+        const d = Number(Math.min(gh, 9.5 - T.h).toFixed(3));
+        if (d > 0.1) { if (up) T.y = Number((T.y - d).toFixed(3)); T.h = Number((T.h + d).toFixed(3)); T.areaPerRoom = Number((T.w * T.h).toFixed(2)); }
+      }
+    }
+    // toilet ka darwaza bahari (bedroom ki end) wall par na khule
+    if (!dressed) {
+      const td = (T.doors || []).find((d: any) => d.doorType === 'TOILET') || (T.doors || [])[0];
+      if (td) {
+        if (td.wall === 'TOP' && Math.abs(T.y - B.y) < 0.1) td.wall = 'BOTTOM';
+        else if (td.wall === 'BOTTOM' && Math.abs(T.y + T.h - (B.y + B.h)) < 0.1) td.wall = 'TOP';
+        td.offsetFeet = Number(Math.max(0.4, Math.min((['TOP', 'BOTTOM'].includes(td.wall) ? T.w : T.h) - (td.widthFeet || 2.5) - 0.4, td.offsetFeet ?? 0.75)).toFixed(2));
+      }
+    }
+    // koi bhi conflict (overlap) bana to is bedroom ka change wapas
+    const bad = all.some(o => o !== B && o !== T && !(o.attachedTo === B.id || o.subZoneOf === B.id) && ovl(o, T));
+    if (bad) {
+      T.x = snap.x; T.y = snap.y; T.w = snap.w; T.h = snap.h; T.placementRule = snap.rule; T.doors = snap.doors; delete T.stackAlignedToGround;
+      T.areaPerRoom = Number((T.w * T.h).toFixed(2));
+      for (let i = all.length - 1; i >= 0; i--) if (all[i].placementRule === 'DRESSING_IN_FULL_DEPTH_WET_COLUMN' && all[i].attachedTo === B.id) all.splice(i, 1);
+    }
+  }
+  return roomsIn;
+}
+
 /* v7: stair ke pehle riser (entry face) ke samne agar passage/living ki wall aa rahi ho to
    stair ki chaudai jitna OPENING (bina door) kaat do — taaki chadhne ka arrow wall se na takraye. */
 function openStairEntryWall(rooms: FloorRoom[]): FloorRoom[] {
@@ -2480,13 +2581,17 @@ function reclaimUpperLounge(rooms: FloorRoom[]): FloorRoom[] {
 
 /* v13: GROUND ka wet stack (DUCT + attached toilet) upper floors par SAME x,y par -> plumbing/duct civil-engineering se seedhi line me. */
 export type WetRect = { x: number; y: number; w: number; h: number };
-export type GroundWetStack = { duct: WetRect; att: WetRect | null; common: WetRect | null };
+export type GroundWetStack = { duct: WetRect | null; att: WetRect | null; common: WetRect | null };
 let GROUND_WET_STACK: GroundWetStack | null = null;
 export function setGroundWetStack(g: GroundWetStack | null) { GROUND_WET_STACK = g; }
 export function extractGroundWetStack(rooms: any[]): GroundWetStack | null {
   const duct = rooms.find(r => r.name === 'DUCT' && r.placementRule === 'DUCT_BEHIND_COMMON_TOILET');
-  if (!duct) return null;
   const rc = (r: any): WetRect | null => r ? { x: r.x, y: r.y, w: r.w, h: r.h } : null;
+  if (!duct) {
+    // v23: duct nahi hai (chhota plot) - phir bhi ground ka attached toilet upar ki floor par SAME x,y par stack hona chahiye (plumbing ek seedhi line me)
+    const a = rooms.find(r => r.name === 'ATTACHED TOILET' && r.isSubRoom);
+    return a ? { duct: null, att: rc(a), common: rc(rooms.find(r => r.name === 'COMMON TOILET')) } : null;
+  }
   const att = rooms.find(r => r.name === 'ATTACHED TOILET' && Math.abs((r.x + r.w / 2) - (duct.x + duct.w / 2)) < duct.w && Math.abs((r.y + r.h) - duct.y) < 0.3);
   const common = rooms.find(r => r.name === 'COMMON TOILET');
   return { duct: rc(duct)!, att: rc(att), common: rc(common) };
@@ -2495,7 +2600,7 @@ function alignUpperWetStack(rooms: FloorRoom[], G: GroundWetStack | null): Floor
   if (!G || !G.duct) return rooms;
   const all = rooms as any[];
   if (all.some(r => /PARKING/.test(String(r.name)))) return rooms;
-  const D = G.duct;
+  const D = G.duct as WetRect;
   const B: any = all.find(r => /BEDROOM/.test(String(r.name)) && !r.isSubRoom && !r.subZoneOf &&
     D.x >= r.x - 0.05 && D.x + D.w <= r.x + r.w + 0.05 && D.y >= r.y - 0.05 && D.y + D.h <= r.y + r.h + 0.05);
   if (!B) return rooms;
@@ -3136,6 +3241,7 @@ function buildResidentialLayoutOnce(
   try { res = fixDoorsIntoBedrooms(res); } catch (e) {  }
   try { res = alignUpperWetStack(res, args[4] ? null : GROUND_WET_STACK); } catch (e) {  }
   try { res = addDressingToBigBedrooms(res); } catch (e) {  }
+  try { if (!args[4]) res = fillWetColumn(res, GROUND_WET_STACK); } catch (e) {  }
   try { res = applyWetZoneRule(res, !!args[4]); } catch (e) {  }
   try { res = balanceBedroomCarpet(res, !!args[4]); } catch (e) {  }
   return res;
@@ -4590,7 +4696,7 @@ function evaluateGroundOnly(ground: ArchitecturalPlanResult, gl: any, out: any) 
 //        wo bhi na ban sake -> POOJA ROOM
 //   Har step par plan dobara banta hai; jo pehla plan valid ho wahi final.
 // ============================================================
-type ProgramDegrade = { dropAttached: number; convert: string[] };
+type ProgramDegrade = { dropAttached: number; convert: string[]; /** v22: layout me jitne bedroom fit nahi hote unhe program se hatao (attached toilet baki bedrooms ke liye rakho) */ dropBeds?: number };
 let PROGRAM_DEGRADE: ProgramDegrade | null = null;
 let LAST_PROGRAM: string[] = [];
 const isBedroomProgKey = (k: string) => /BEDROOM/.test(String(k));
@@ -4599,6 +4705,21 @@ const lastIdx = <T,>(a: T[], f: (x: T) => boolean) => { for (let i = a.length - 
 
 function applyProgramDegrade(program: string[], specs: any[]): void {
   const d = PROGRAM_DEGRADE; if (!d) return;
+  // v22: jo bedrooms floor par fit hi nahi hote unhe program + explicit specs se hatao (attached toilet baki bedrooms ke liye bache rahenge)
+  for (let i = 0; i < (d.dropBeds || 0); i++) {
+    if (program.filter(isBedroomProgKey).length <= 1) break;
+    const k = lastIdx(program, isBedroomProgKey); if (k >= 0) program.splice(k, 1);
+  }
+  {
+    let dropB = d.dropBeds || 0;
+    for (let i = specs.length - 1; i >= 0 && dropB > 0; i--) {
+      if (!isBedroomProgKey(specs[i].key)) continue;
+      const total = specs.reduce((a: number, x: any) => a + (isBedroomProgKey(x.key) ? (x.count || 1) : 0), 0);
+      if (total <= 1) break;
+      const take = Math.min(dropB, (specs[i].count || 1), total - 1); specs[i].count = (specs[i].count || 1) - take; dropB -= take;
+      if (specs[i].count <= 0) specs.splice(i, 1);
+    }
+  }
   for (let i = 0; i < d.dropAttached; i++) { const k = lastIdx(program, isAttachedProgKey); if (k < 0) break; program.splice(k, 1); }
   for (const target of d.convert) {
     if (program.filter(isBedroomProgKey).length <= 1) break;      // layout ko >= 1 bedroom chahiye
@@ -4651,6 +4772,26 @@ function generateUpperFloorAdaptive(request: ArchitecturalPlanRequest): Architec
   const notes: string[] = [];
   let cur = first;
   let dropped = 0;
+  // STEP 0 (v22): layout ne bedroom KAM banaye (jagah nahi thi) -> pehle bedroom ki ginti layout ke hisaab se kam karo aur
+  //   jo bedroom bache unke ATTACHED TOILET RAKHO. Pehle yahan 4 master + 4 attached me se 2 bedroom bante the to
+  //   saare attached toilet hata diye jaate the (user ne input diya tha phir bhi upar ki floor par toilet nahi aata tha).
+  const fitted = bedCount(first);
+  if (progBedN > fitted && fitted >= 1 && attachedN > 0) {
+    const dropBeds = progBedN - fitted;
+    const dropAtt = Math.max(0, attachedN - Math.min(attachedN, fitted));
+    PROGRAM_DEGRADE = { dropAttached: dropAtt, convert: [], dropBeds };
+    let trial: ArchitecturalPlanResult | null = null;
+    try { trial = generateArchitecturalFloorPlanCore(request); } catch (e) { trial = null; } finally { PROGRAM_DEGRADE = null; }
+    const attOut = trial ? (trial.rooms as any[]).filter((r) => canonical(r.name) === 'ATTACHED TOILET').length : 0;
+    const wantAtt = Math.min(attachedN, fitted);
+    if (trial && bedCount(trial) >= fitted && weakBedrooms(trial).length === 0 && attOut >= wantAtt) {
+      const conv = Array.from({ length: dropBeds }, () => ({ from: 'BEDROOM', to: '' }));
+      const n0: string[] = [`Floor par ${fitted} bedroom hi fit hue (${progBedN} maange the): ${dropBeds} bedroom hata ke ${wantAtt} ATTACHED TOILET rakhe gaye.`];
+      for (let i = 0; i < dropBeds; i++) n0.push('Ek BEDROOM ke liye floor par jagah nahi mili: wo jagah open space / balcony ke roop me rakhi gayi.');
+      trial.furnitureChecks = (trial.rooms as any[]).map((r) => { const f = validateFurniture(r); return { room: r.name || 'ROOM', ok: f.ok, note: f.note }; });
+      return finishAdapt(trial, dropAtt, conv, n0);
+    }
+  }
   // STEP 1: attached toilet hatao (layout me attached all-or-nothing hota hai)
   if (attachedN > 0) {
     PROGRAM_DEGRADE = { dropAttached: attachedN, convert: [] };

@@ -84,3 +84,20 @@ Verification tool: node check_all.js <src> (syntax + import resolution).
 - Green button is now "VIEW": opens a window with the verification report drawn as page pictures (no PDF file, no text layer) + "VIEW ONLY" watermark; no download, print is blanked, right-click / Ctrl+S/P/C blocked. `buildPDF()` still builds the report in memory; nothing is saved to disk from the public page.
 - Optional: run `supabase_verify_speed.sql` once (indexes).
 - Limit: a screenshot can never be prevented in any browser.
+
+## v28
+- Exact generated PDFs saved to Storage bucket issued-pdfs (lib/issuedPdf.ts, hooked in estimate/remaining/renovation/certificate/construction-plan/subdivision previews); verify portal VIEW shows that exact PDF view-only, falls back to simplified report for older records. Run supabase_issued_pdfs.sql.
+
+## v29
+- Digital PDF signature (lib/signClient.ts -> /api/sign-pdf, paid check now estimates/service_records/mis_records) on estimate, remaining, renovation, certificate, construction plan PDFs.
+- Signature choice (DIGITAL/OWN/MANUAL/NONE, QR always) via lib/useSignChoice + components/SignChoiceBar/SignBlock in estimate, remaining, renovation, extension, construction plan.
+- Not done: extension + route-map still use browser print (cannot be digitally signed); certificate has no choice bar.
+
+## v30
+- SignChoiceBar shows whether server digital signing is ON (GET /api/sign-pdf) + .cer download; signPdfIfPossible logs why a PDF was not signed (console).
+
+## v31
+- Dashboard: corporate KPI cards + gradient header/table; admin-only AdminInsights panel (components/AdminInsights.tsx, uses already loaded rows). Reopen Old Case: double-click row / double-tap card reopens.
+
+## v32
+- Insights panel now hidden by default, toggled by Insights / My Insights button (all users; user sees only own rows, admin all). Admin = platform revenue (user_payment, split Razorpay vs wallet by payment id); user = income from own clients (fee_standard of received cases).

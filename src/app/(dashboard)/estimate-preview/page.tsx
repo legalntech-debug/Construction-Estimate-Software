@@ -1,5 +1,10 @@
 "use client";
 
+import { useSignChoice } from "@/lib/useSignChoice";
+import SignChoiceBar from "@/components/SignChoiceBar";
+import SignBlock from "@/components/SignBlock";
+import { saveIssuedPdf } from "@/lib/issuedPdf";
+import { signPdfIfPossible, SIGN_RECTS } from "@/lib/signClient";
 import { MakePlanButton } from "@/app/components/CaseHandoffButtons";
 import { useEffect, useState, useRef } from "react";
 import { supabase } from "@/lib/supabase";
@@ -187,6 +192,7 @@ export default function EstimatePreviewPage() {
   const [showSignature, setShowSignature] = useState(false); // Default: false (hidden for the customer)
   // 3. Custom Letterhead System (continued)
   const [signatureDetails, setSignatureDetails] = useState<string | null>(null);
+  const sc = useSignChoice("estimate");
   const userCategory = (currentUser?.user_type || 'INDIVIDUAL USER').toUpperCase();
   const [isFinalized, setIsFinalized] = useState(false);
 
@@ -718,7 +724,10 @@ const handleRazorpayPayment = () => handlePayment();
       pdf.setTextColor(68, 68, 68);
       pdf.text(`Page ${p + 1} of ${totalPages}`, pageW / 2, pageH - 6, { align: "center" });
     }
-    return pdf.output("blob");
+    const __raw = pdf.output("blob");
+    const __b = await signPdfIfPossible(__raw, estimate?.ref_no, SIGN_RECTS.portrait, "Construction estimate");
+    saveIssuedPdf(estimate?.ref_no, __b);
+    return __b;
   };
 
   const downloadBlob = (blob: Blob) => {
@@ -2797,26 +2806,16 @@ return (
             </div>
 
             {/* Signature details on the right */}
-            <div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
+            {sc.mode === "DIGITAL" && (
+<div className="text-[10px] text-blue-900 border border-blue-200 bg-blue-50 p-2 rounded text-left w-full shadow-sm">
               <p className="font-bold border-b border-blue-200 mb-1">✓ VERIFIED SIGNATURE</p>
               <p className="font-bold">Er. J.TOMAR</p>
               <p className="mt-1 break-words">{signatureDetails || "Digitally Verified & Approved"}</p>
             </div>
+)}
           </div>
 
-                   {/* ✅ NEW: Manual Signature Image (Jayant Tomar) */}
-          <div className="flex justify-center items-center mt-1 mb-1">
-            <img 
-              src="/signature-jayant-tomar.png" 
-              alt="Authorised Signatory" 
-              className="h-32 w-auto object-contain mix-blend-multiply" 
-            />
-          </div>
-
-          {/* Authorised Signatory label below */}
-          <div className="border-t border-black pt-2 mt-2 text-center">
-            <p className="font-bold text-sm">AUTHORISED SIGNATORY</p>
-          </div>
+                   <SignBlock sc={sc} />
         </>
       ) : (
         <div className="h-28"></div>
@@ -2827,6 +2826,7 @@ return (
 </table>
 {/* [END NEW FEATURE] */}
 
+{!useCustomLetterhead && (isPaid || isAlreadyPaid || userCategory === 'ADMIN') && <SignChoiceBar sc={sc} />}
 {!isMobilePreview && actionsBlock}
     </div>
     </div>

@@ -1,4 +1,5 @@
 'use client';
+import { issuedPdfPath } from "@/lib/issuedPdf";
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
@@ -612,9 +613,18 @@ export default function VerifyEstimate() {
   const openViewer = async (item: any) => {
     setViewer({ title: `${item.case_type || 'DOCUMENT'} — ${item.ref_no || ''}`, pages: [], loading: true, error: '' });
     try {
-      const full = await loadFullRecord(item);
-      const doc = await buildPDF(full);
-      const buf = doc.output('arraybuffer');
+      // 1) the EXACT PDF the user generated (saved by lib/issuedPdf.ts) -> identical to the real document
+      let buf: ArrayBuffer | null = null;
+      try {
+        const { data: blob } = await supabase.storage.from('issued-pdfs').download(issuedPdfPath(String(item.ref_no || '')));
+        if (blob && blob.size > 500) buf = await blob.arrayBuffer();
+      } catch { /* not stored (older record) */ }
+      // 2) older records: rebuild the standard verification report from the database
+      if (!buf) {
+        const full = await loadFullRecord(item);
+        const doc = await buildPDF(full);
+        buf = doc.output('arraybuffer');
+      }
       const pdfjs: any = await import('pdfjs-dist');
       if (!pdfjs.GlobalWorkerOptions.workerSrc) {
         pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;

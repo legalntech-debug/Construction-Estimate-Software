@@ -1,6 +1,6 @@
 "use client";
 // Four plot boundaries and the optional length (ft) of every side.
-import type { Boundaries } from "../formTypes";
+import type { Boundaries } from "../../route-map-preview/engine/types";
 import { BOUNDARY_ROWS } from "../formConstants";
 
 interface BoundariesSectionProps {

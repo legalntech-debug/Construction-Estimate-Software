@@ -1,22 +1,23 @@
 "use client";
-// Leaflet map used twice on the sheet: the satellite view (top) and the topo / route view (bottom).
+// Leaflet map used twice: the satellite view and the location plan (topography drawing).
 //
-// Route view base layers (BaseMode):
-//   topo   vector topo map (roads with names, places, POIs, house footprints) drawn by MapLibre GL inside Leaflet
-//   lines  road lines, buildings and colonies drawn from OpenStreetMap (Overpass) data
-//   tiles  raster OpenStreetMap street map
-// The plot outline, landmarks, main road highlight and route are Leaflet overlays on top of every base layer.
-// The plot outline can be moved, reshaped and drawn by hand (edit / draw mode); names and boundary texts follow it.
+// Location plan base layers (BaseMode):
+//   topo   vector topo map drawn by MapLibre GL inside Leaflet (roads with their width, houses with their outline,
+//          names). MapStyle "lines" is the black line drawing, "colour" the coloured map.
+//   tiles  plain street map, used automatically when the topo map cannot be loaded
+// The plot outline, landmarks, hand drawn lines, main road highlight and route are Leaflet overlays on top of the base layer.
+// In the editor (interactive) the plot outline can be moved, reshaped and drawn by hand; in the final view nothing moves.
 import { useEffect, useRef, useState } from "react";
-import { bearingDeg, haversineMeters, pointAlongWays, pointInRing, ringCentroid, routeLengthMeters } from "../engine/routeMapGeo";
-import type { LatLng, MapFeatures } from "../engine/routeMapGeo";
-import type { BaseMode, Boundaries, MapViewState } from "../engine/types";
+import { bearingDeg, haversineMeters, pointInRing, routeLengthMeters } from "../engine/routeMapGeo";
+import type { LatLng, RoadWay } from "../engine/routeMapGeo";
+import { roadsFromFeatures } from "../engine/tileRoads";
+import type { BaseMode, Boundaries, MainRoadLabel, MapStyle, MapText, MapViewState } from "../engine/types";
 import {
-  BUILDING_FILL, GREEN_HATCH_ID, LABEL_YELLOW, MAP_FONT_PX, OSM_ATTRIBUTION, PLOT_LABEL_SHORT, PRINT_PREPARE_EVENT, ROUTE_COLOR,
+  GREEN_HATCH_ID, LABEL_YELLOW, MAP_FONT_PX, OSM_ATTRIBUTION, PLOT_LABEL_SHORT, PRINT_PREPARE_EVENT, ROUTE_COLOR,
   SATELLITE_TILES, STREET_TILES,
 } from "../engine/constants";
 import {
-  TEXT_HALO_BLACK, TEXT_HALO_WHITE, addHtmlMarker, ensureHatchPattern, loadLeaflet, mapLabelHtml, roadWeight,
+  TEXT_HALO_BLACK, TEXT_HALO_WHITE, addHtmlMarker, ensureHatchPattern, loadLeaflet, mapLabelHtml,
   routeLabelInfo, toLL,
 } from "../engine/leafletSupport";
 import { escapeHtml, measureText, wrapByWidth } from "../engine/helpers";
@@ -29,8 +30,6 @@ import type { LabelRect, PxPoint } from "../engine/labelLayout";
 const BOUNDARY_LABEL_MIN_ZOOM = 16;
 const BOUNDARY_LABEL_MAX_WIDTH = 92;
 const BOUNDARY_LABEL_LINE_HEIGHT = 9.5;
-// The main road name is put this far (metres) along the road from the plot, so it does not sit on the plot texts
-const MAIN_ROAD_LABEL_OFFSET_M = 45;
 // A route shorter than this (plot on the main road) gets no distance text
 const MIN_ROUTE_LABEL_M = 15;
 // Texts along a line sit this many pixels beside it
@@ -45,15 +44,13 @@ const CLOSE_POLYGON_PX = 14;
 // Footprints found within this distance (pixels) of the site are offered when the site is not exactly on a building
 const FOOTPRINT_SEARCH_PX = 8;
 
-export interface TopoData {
-  features: MapFeatures;
-  // Ways that make up the detected main road (drawn heavier)
-  mainWayIds: Set<number>;
-  // Residential area (colony) that contains the property
-  colonyId: number | null;
-  mainRoadLabel: { position: LatLng; text: string } | null;
-  picking: boolean;
-  onPick: (p: LatLng) => void;
+// Main road: its lines are drawn as a highlight over the map, its name runs along it
+export interface MainRoadData {
+  lines: LatLng[][];
+  label: MainRoadLabel | null;
+  // Editor: a click on the map picks the road nearest to the click as the main road
+  picking?: boolean;
+  onPick?: (p: LatLng) => void;
 }
 
 export interface LandmarkShape {
@@ -62,19 +59,26 @@ export interface LandmarkShape {
   ring: LatLng[];
 }
 
-// Functions the page can call on the route map
+// Functions the page can call on a map
 export interface MapApi {
   // Outline of the building (house footprint of the topo map) under a point, or null when there is none
   footprintAt: (p: LatLng) => LatLng[] | null;
+  // Moves the map to a view (centre and zoom)
+  setView: (view: MapViewState) => void;
+  // Roads (with names where the map has them) that the topo map shows now
+  collectRoads: () => RoadWay[];
 }
 
 interface LeafletMapProps {
   site: LatLng;
   tile: "satellite" | "street";
   base?: BaseMode;
+  mapStyle?: MapStyle;
   defaultZoom: number;
   initialView?: MapViewState | null;
   markerKind: "pin" | "none";
+  // false = final view: the map cannot be moved or zoomed and has no buttons
+  interactive?: boolean;
   // Plot outline (street map only) with its name and the four boundary texts
   plot?: {
     ring: LatLng[];
@@ -86,7 +90,16 @@ interface LeafletMapProps {
     draw?: { active: boolean; draft: LatLng[]; onAddPoint: (p: LatLng) => void; onFinish: () => void };
   };
   landmarks?: { items: LandmarkShape[]; adding: boolean; onAdd: (p: LatLng) => void };
-  topo?: TopoData;
+  mainRoad?: MainRoadData;
+  // Names written on the map by hand (a click puts a new one)
+  texts?: { items: MapText[]; adding: boolean; onAdd: (p: LatLng) => void };
+  // Called once the topo map is drawn (the roads can be read back from it)
+  onTopoReady?: () => void;
+  // Lines drawn by hand (like in a CAD program); a click on the last point of the line being drawn finishes it
+  lines?: {
+    items: LatLng[][];
+    draw?: { active: boolean; draft: LatLng[]; onAddPoint: (p: LatLng) => void; onFinish: () => void };
+  };
   // Message shown on the map while data loads or when it is unavailable (screen only)
   statusChip?: string;
   // Called when the vector topo map cannot be created (libraries or style could not be loaded)
@@ -114,8 +127,8 @@ const handleHtml = (kind: "vertex" | "mid" | "move") => {
 const geoJsonRing = (coords: number[][]): LatLng[] => coords.map(([lng, lat]) => ({ lat, lng }));
 
 export default function LeafletMap({
-  site, tile, base = "topo", defaultZoom, initialView, markerKind, plot, landmarks, topo, statusChip, onTopoFailed,
-  onViewChange, route, apiRef,
+  site, tile, base = "topo", mapStyle = "lines", defaultZoom, initialView, markerKind, interactive = true, plot, landmarks, mainRoad, texts, lines,
+  statusChip, onTopoFailed, onTopoReady, onViewChange, route, apiRef,
 }: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
@@ -125,6 +138,7 @@ export default function LeafletMap({
   const overlayLayerRef = useRef<any>(null);
   const streetTileRef = useRef<any>(null);
   const glLayerRef = useRef<any>(null);
+  const glStyleRef = useRef<MapStyle | null>(null);
   const glRequestRef = useRef(0);
   const [ready, setReady] = useState(false);
   const [glStatus, setGlStatus] = useState<"idle" | "loading" | "ready">("idle");
@@ -132,15 +146,21 @@ export default function LeafletMap({
   // Latest callbacks / flags are read through refs so the map is created only once
   const onViewChangeRef = useRef(onViewChange);
   const onTopoFailedRef = useRef(onTopoFailed);
+  const onTopoReadyRef = useRef(onTopoReady);
+  const textsRef = useRef(texts);
   const routeRef = useRef(route);
   const landmarksRef = useRef(landmarks);
-  const topoRef = useRef(topo);
+  const mainRoadRef = useRef(mainRoad);
+  const linesRef = useRef(lines);
   const plotRef = useRef(plot);
   onViewChangeRef.current = onViewChange;
   onTopoFailedRef.current = onTopoFailed;
+  onTopoReadyRef.current = onTopoReady;
+  textsRef.current = texts;
   routeRef.current = route;
   landmarksRef.current = landmarks;
-  topoRef.current = topo;
+  mainRoadRef.current = mainRoad;
+  linesRef.current = lines;
   plotRef.current = plot;
 
   // Map creation
@@ -160,13 +180,15 @@ export default function LeafletMap({
           attributionControl: true,
           // A double click on a corner of the plot deletes it; it must not zoom the map
           doubleClickZoom: false,
+          // The final view is a fixed picture
+          ...(interactive
+            ? {}
+            : { dragging: false, touchZoom: false, scrollWheelZoom: false, boxZoom: false, keyboard: false, tap: false }),
         });
-        L.control.zoom({ position: "bottomright" }).addTo(map);
+        if (interactive) L.control.zoom({ position: "bottomright" }).addTo(map);
         map.attributionControl.setPrefix(false);
 
-        // Stacking order: areas < buildings < roads < plot / landmark outlines < route line (default overlay pane)
-        map.createPane("rmAreas").style.zIndex = "330";
-        map.createPane("rmBuildings").style.zIndex = "340";
+        // Stacking order: main road < plot / landmark outlines and hand drawn lines < route line (default overlay pane)
         map.createPane("rmRoads").style.zIndex = "350";
         map.createPane("rmShapes").style.zIndex = "390";
 
@@ -195,8 +217,25 @@ export default function LeafletMap({
           if (r?.drawing) r.onAddPoint(p);
           const lm = landmarksRef.current;
           if (lm?.adding) lm.onAdd(p);
-          const tp = topoRef.current;
-          if (tp?.picking) tp.onPick(p);
+          const tx = textsRef.current;
+          if (tx?.adding) tx.onAdd(p);
+          const mr = mainRoadRef.current;
+          if (mr?.picking) mr.onPick?.(p);
+
+          // Drawing a line by hand: a click on the last point finishes the line
+          const lineDraw = linesRef.current?.draw;
+          if (lineDraw?.active) {
+            const last = lineDraw.draft[lineDraw.draft.length - 1];
+            if (last && lineDraw.draft.length >= 2) {
+              const a = map.latLngToContainerPoint([last.lat, last.lng]);
+              const b = map.latLngToContainerPoint(e.latlng);
+              if (Math.hypot(a.x - b.x, a.y - b.y) <= CLOSE_POLYGON_PX) {
+                lineDraw.onFinish();
+                return;
+              }
+            }
+            lineDraw.onAddPoint(p);
+          }
 
           // Drawing the plot outline: a click on the first point closes the polygon
           const draw = plotRef.current?.draw;
@@ -222,8 +261,10 @@ export default function LeafletMap({
 
         mapRef.current = map;
         setReady(true);
+        const first = map.getCenter();
+        onViewChangeRef.current?.({ lat: first.lat, lng: first.lng, zoom: map.getZoom() });
       })
-      .catch((err) => void 0);
+      .catch((err) => console.error("Map initialisation failed:", err));
 
     return () => {
       cancelled = true;
@@ -253,6 +294,16 @@ export default function LeafletMap({
   useEffect(() => {
     if (!apiRef) return;
     apiRef.current = {
+      setView: (view: MapViewState) => mapRef.current?.setView([view.lat, view.lng], view.zoom, { animate: false }),
+      collectRoads: () => {
+        const gl = glLayerRef.current?.getMaplibreMap?.();
+        if (!gl) return [];
+        const roadLayers = ["road-fill-service", "road-fill-minor", "road-fill-mid", "road-fill-major"].filter((id) => gl.getLayer(id));
+        if (roadLayers.length === 0) return [];
+        const roadFeatures = gl.queryRenderedFeatures({ layers: roadLayers });
+        const nameFeatures = gl.getLayer("road-names") ? gl.queryRenderedFeatures({ layers: ["road-names"] }) : [];
+        return roadsFromFeatures(roadFeatures, nameFeatures);
+      },
       footprintAt: (p: LatLng) => {
         const gl = glLayerRef.current?.getMaplibreMap?.();
         if (!gl) return null;
@@ -287,24 +338,23 @@ export default function LeafletMap({
     };
   }, [apiRef]);
 
-  // Street map base layer: vector topo map, road lines or raster tiles
+  // Location plan base layer: vector topo map (line drawing or colour) or plain street map
   useEffect(() => {
     const L = window.L;
     const map = mapRef.current;
     const overlay = overlayLayerRef.current;
     if (!ready || !L || !map || !overlay || tile !== "street") return;
 
-    // Raster street tiles
+    // Plain street map
     if (base === "tiles") {
       if (!streetTileRef.current) {
         streetTileRef.current = L.tileLayer(STREET_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION });
       }
       streetTileRef.current.addTo(map);
-      map.removeLayer(overlay);
-    } else {
-      if (streetTileRef.current) map.removeLayer(streetTileRef.current);
-      overlay.addTo(map);
+    } else if (streetTileRef.current) {
+      map.removeLayer(streetTileRef.current);
     }
+    overlay.addTo(map);
 
     // Vector topo map (MapLibre GL inside Leaflet)
     if (base !== "topo") {
@@ -314,109 +364,70 @@ export default function LeafletMap({
       return;
     }
 
+    // Another look (line drawing <-> colour) needs a new layer
+    if (glLayerRef.current && glStyleRef.current !== mapStyle) {
+      map.removeLayer(glLayerRef.current);
+      glLayerRef.current = null;
+    }
     if (glLayerRef.current) {
       glLayerRef.current.addTo(map);
       return;
     }
     const request = ++glRequestRef.current;
     setGlStatus("loading");
-    createTopoLayer(L)
+    createTopoLayer(L, mapStyle)
       .then((layer) => {
         if (request !== glRequestRef.current || !mapRef.current) return;
         glLayerRef.current = layer;
+        glStyleRef.current = mapStyle;
         layer.addTo(mapRef.current);
         const gl = layer.getMaplibreMap?.();
         if (gl) {
-          gl.once("idle", () => setGlStatus("ready"));
-          gl.on("error", (e: any) => void 0);
+          gl.once("idle", () => {
+            setGlStatus("ready");
+            onTopoReadyRef.current?.();
+          });
+          gl.on("error", (e: any) => console.warn("Topo map warning:", e?.error?.message || e));
         } else {
           setGlStatus("ready");
         }
       })
       .catch((err) => {
         if (request !== glRequestRef.current) return;
-        
+        console.error("Topo map could not be created:", err);
         setGlStatus("idle");
         onTopoFailedRef.current?.(String(err?.message || err));
       });
-  }, [ready, base, tile]);
+  }, [ready, base, mapStyle, tile]);
 
-  // Overlay data: in "lines" mode all roads, houses and colonies; in "topo" mode only the highlighted main road
+  // Main road: its name and a highlight over the map, drawn from the saved lines (no search at this point)
   useEffect(() => {
     const L = window.L;
     const layer = overlayLayerRef.current;
     if (!ready || !L || !layer) return;
 
     layer.clearLayers();
-    if (!topo || base === "tiles") return;
-    const { features, mainWayIds, colonyId, mainRoadLabel } = topo;
-    const linesMode = base === "lines";
+    if (!mainRoad) return;
 
-    if (linesMode) {
-      // Residential areas; the one that contains the property gets the strong outline and its name
-      features.areas.forEach((a) => {
-        const isColony = a.id === colonyId;
-        L.polygon(a.ring.map(toLL), {
-          color: isColony ? "#000" : "#666",
-          weight: isColony ? 2.5 : 1,
-          dashArray: isColony ? "10 5" : "3 4",
-          fill: false,
-          interactive: false,
-          pane: "rmAreas",
-        }).addTo(layer);
-      });
-      const colony = features.areas.find((a) => a.id === colonyId);
-      if (colony?.name) {
-        const html = mapLabelHtml(colony.name.toUpperCase(), {
-          shift: "translate(-50%,-50%)",
-          font: "800 11px/1.2 Arial,sans-serif",
-          halo: TEXT_HALO_WHITE,
-          extraStyle: "letter-spacing:1px",
-        });
-        addHtmlMarker(L, layer, ringCentroid(colony.ring), html);
-      }
+    // Highlighted road: black edge lines around an orange core
+    mainRoad.lines.forEach((line) => {
+      const pts = line.map(toLL);
+      const common = { opacity: 1, lineCap: "round", lineJoin: "round", interactive: false, pane: "rmRoads" } as const;
+      L.polyline(pts, { color: "#000", weight: 9, ...common }).addTo(layer);
+      L.polyline(pts, { color: "#ee6b3b", weight: 6, ...common }).addTo(layer);
+    });
 
-      // Built houses
-      features.buildings.forEach((b) => {
-        L.polygon(b.ring.map(toLL), {
-          color: "#2b2b2b",
-          weight: 0.7,
-          fillColor: BUILDING_FILL,
-          fillOpacity: 1,
-          interactive: false,
-          pane: "rmBuildings",
-        }).addTo(layer);
-      });
-    }
-
-    // Roads: in lines mode every road (main road on top); in topo mode only the main road, as a highlight over the map
-    const drawRoad = (r: (typeof features.roads)[number], main: boolean) => {
-      const w = roadWeight(r.highway);
-      const pts = r.geometry.map(toLL);
-      if (linesMode && !main) {
-        L.polyline(pts, { color: "#000", weight: w, opacity: 1, lineCap: "round", lineJoin: "round", interactive: false, pane: "rmRoads" }).addTo(layer);
-        return;
-      }
-      // Highlighted road: black casing with an orange core
-      L.polyline(pts, { color: "#000", weight: w + 6, opacity: 1, lineCap: "round", lineJoin: "round", interactive: false, pane: "rmRoads" }).addTo(layer);
-      L.polyline(pts, { color: "#ee6b3b", weight: w + 3, opacity: 1, lineCap: "round", lineJoin: "round", interactive: false, pane: "rmRoads" }).addTo(layer);
-    };
-    if (linesMode) features.roads.forEach((r) => !mainWayIds.has(r.id) && drawRoad(r, false));
-    features.roads.forEach((r) => mainWayIds.has(r.id) && drawRoad(r, true));
-
-    if (mainRoadLabel) {
-      // The name runs parallel to the road, a little way along it
-      const along = pointAlongWays(features.roads, mainWayIds, mainRoadLabel.position, MAIN_ROAD_LABEL_OFFSET_M);
-      const at = along ? along.point : mainRoadLabel.position;
-      const angle = along ? readableAngle(along.bearing - 90) : 0;
-      const html = mapLabelHtml(mainRoadLabel.text, {
-        shift: `translate(-50%,-50%) rotate(${angle.toFixed(1)}deg) translateY(${-LINE_LABEL_GAP_PX - 2}px)`,
+    // The name runs parallel to the road, a little way along it
+    if (mainRoad.label) {
+      const { text, at, angleDeg } = mainRoad.label;
+      const html = mapLabelHtml(text, {
+        shift: `translate(-50%,-50%) rotate(${angleDeg.toFixed(1)}deg) translateY(${-LINE_LABEL_GAP_PX - 4}px)`,
         font: `800 ${MAP_FONT_PX.small}px/1.2 Arial,sans-serif`,
         halo: TEXT_HALO_WHITE,
       });
       addHtmlMarker(L, layer, at, html);
     }
-  }, [ready, base, topo?.features, topo?.mainWayIds, topo?.colonyId, topo?.mainRoadLabel]);
+  }, [ready, base, mainRoad?.lines, mainRoad?.label]);
 
   // Plot and landmark outlines, their names, the boundary texts around the plot and the plot editor handles.
   // Outlines are geographic polygons, so they scale with the map exactly like the real ground.
@@ -431,14 +442,14 @@ export default function LeafletMap({
     const plotRing = plot && plot.ring.length >= 3 ? plot.ring : null;
     // labels: names to try, longest first (the first one that fits into the outline at the current zoom is shown)
     const items: { ring: LatLng[]; labels: string[]; outline: string; isPlot: boolean }[] = [];
-    if (plotRing && plot) items.push({ ring: plotRing, labels: [plot.label, PLOT_LABEL_SHORT], outline: "#e11d1d", isPlot: true });
+    if (plotRing && plot) items.push({ ring: plotRing, labels: [plot.label, PLOT_LABEL_SHORT], outline: "#000000", isPlot: true });
     (landmarks?.items || []).forEach((lm) => lm.ring.length >= 3 && items.push({ ring: lm.ring, labels: [lm.name], outline: "#000", isPlot: false }));
 
     // Outlines with green hatching
     const polygons: any[] = items.map((it) => {
       const poly = L.polygon(it.ring.map(toLL), {
         color: it.outline,
-        weight: 1.6,
+        weight: it.isPlot ? 2.2 : 1.6,
         fillOpacity: 1,
         interactive: false,
         pane: "rmShapes",
@@ -450,6 +461,36 @@ export default function LeafletMap({
       }
       return poly;
     });
+
+    // Names written on the map by hand
+    (texts?.items || []).forEach((t) => {
+      const html = mapLabelHtml(t.text, {
+        shift: "translate(-50%,-50%)",
+        font: `800 ${MAP_FONT_PX.small + 1}px/1.2 Arial,sans-serif`,
+        halo: TEXT_HALO_WHITE,
+      });
+      addHtmlMarker(L, layer, t.at, html);
+    });
+
+    // Lines drawn by hand: black lines, the one being drawn dashed
+    (lines?.items || []).forEach((line) => {
+      if (line.length >= 2) L.polyline(line.map(toLL), { color: "#000", weight: 2.2, interactive: false, pane: "rmShapes" }).addTo(layer);
+    });
+    const lineDraft = lines?.draw?.active ? lines.draw.draft : [];
+    if (lineDraft.length > 0) {
+      if (lineDraft.length >= 2) L.polyline(lineDraft.map(toLL), { color: "#000", weight: 2, dashArray: "6 4", interactive: false, pane: "rmShapes" }).addTo(layer);
+      lineDraft.forEach((p, i) =>
+        L.circleMarker([p.lat, p.lng], {
+          radius: i === lineDraft.length - 1 ? 6 : 3,
+          color: "#000",
+          fillColor: i === lineDraft.length - 1 ? "#16a34a" : "#fff",
+          fillOpacity: 1,
+          weight: 2,
+          interactive: false,
+          className: "no-print",
+        }).addTo(layer)
+      );
+    }
 
     // Polygon that is being drawn by hand
     const draft = plot?.draw?.active ? plot.draw.draft : [];
@@ -555,7 +596,26 @@ export default function LeafletMap({
           label = candidate;
           if (fit) break;
         }
-        if (!fit) return;
+        if (!fit) {
+          // The name does not fit inside the outline: it is written right above it, so it is never lost
+          const fullName = it.labels[0];
+          const topPoint = px.reduce((a, b) => (b.y < a.y ? b : a));
+          const centreX = px.reduce((sum, p) => sum + p.x, 0) / px.length;
+          const outsideAnchor = map.layerPointToLatLng([centreX, topPoint.y]);
+          const outsideFont = MAP_FONT_PX.small + 1;
+          const outsideHtml = mapLabelHtml(fullName, {
+            shift: "translate(-50%,-100%) translateY(-3px)",
+            font: `800 ${outsideFont}px/1.2 Arial,sans-serif`,
+            color: LABEL_YELLOW,
+            halo: TEXT_HALO_BLACK,
+          });
+          addHtmlMarker(L, nameGroup, { lat: outsideAnchor.lat, lng: outsideAnchor.lng }, outsideHtml);
+          if (it.isPlot) {
+            const w = measureText(fullName, outsideFont);
+            obstacles.push({ x: centreX, y: topPoint.y - outsideFont / 2 - 3, w: w + 2, h: outsideFont + 4 });
+          }
+          return;
+        }
         const anchor = map.layerPointToLatLng([fit.x, fit.y]);
         const html = mapLabelHtml(label, {
           shift: `translate(-50%,-50%) rotate(${fit.angleDeg.toFixed(1)}deg)`,
@@ -629,7 +689,7 @@ export default function LeafletMap({
     return () => {
       map.off("zoomend", syncZoomItems);
     };
-  }, [ready, site.lat, site.lng, plot?.ring, plot?.label, plot?.boundaries, plot?.edit?.active, plot?.draw?.active, plot?.draw?.draft, landmarks?.items]);
+  }, [ready, site.lat, site.lng, plot?.ring, plot?.label, plot?.boundaries, plot?.edit?.active, plot?.draw?.active, plot?.draw?.draft, landmarks?.items, lines?.items, lines?.draw?.active, lines?.draw?.draft, texts?.items]);
 
   // Route polyline, end arrow and distance label
   useEffect(() => {
@@ -677,7 +737,7 @@ export default function LeafletMap({
   }, [ready, route?.points, route?.drawing]);
 
   // Cursor feedback while drawing / adding landmarks / picking the main road / drawing the plot
-  const picking = !!route?.drawing || !!landmarks?.adding || !!topo?.picking || !!plot?.draw?.active;
+  const picking = !!route?.drawing || !!landmarks?.adding || !!texts?.adding || !!mainRoad?.picking || !!plot?.draw?.active || !!lines?.draw?.active;
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     mapRef.current.getContainer().style.cursor = picking ? "crosshair" : "";

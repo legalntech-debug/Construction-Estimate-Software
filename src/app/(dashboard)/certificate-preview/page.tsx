@@ -1,5 +1,7 @@
 "use client";
 
+import { saveIssuedPdf } from "@/lib/issuedPdf";
+import { signPdfIfPossible, SIGN_RECTS } from "@/lib/signClient";
 import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
@@ -991,7 +993,10 @@ export default function CertificatePreviewPage() {
       pdf.addImage(img, "JPEG", 0, offsetY, pageW, imgH);
       remaining -= pageH;
     }
-    return pdf.output("blob");
+    const __raw = pdf.output("blob");
+    const __b = await signPdfIfPossible(__raw, estimate?.ref_no, SIGN_RECTS.portrait, "Construction certificate");
+    saveIssuedPdf(estimate?.ref_no, __b);
+    return __b;
   };
 
   const triggerDownload = (blob: Blob) => {

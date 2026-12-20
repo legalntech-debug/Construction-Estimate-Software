@@ -1,17 +1,17 @@
-// Constants of the route map preview (storage keys, colours, map sources, defaults).
-import type { LatLng } from "./routeMapGeo";
-import type { Boundaries, Landmark } from "./types";
+// Constants of the route map (storage keys, colours, map sources, defaults), shared by the input page and the final view.
+import type { Boundaries } from "./types";
 
 
 // localStorage key written by the input form (/route-map)
 export const STORAGE_KEY = "routeMapPreview";
 // sessionStorage flag read by the input form to restore its fields after "Back to Input"
 export const RETURN_TO_FORM_FLAG = "routeMapReturnToForm";
-// sessionStorage key prefix for the optional khasra / cadastral inset image (kept out of localStorage because of its size)
-// sessionStorage key prefix for the site photos shown beside the satellite view, and how many fit on the sheet
-export const PHOTO_STORAGE_PREFIX = "routeMapPhotos:";
+// sessionStorage keys of the site photos (beside the satellite view) and of the optional khasra / cadastral image.
+// They are kept out of localStorage because of their size; the input page and the final view run in the same tab.
+export const PHOTOS_STORAGE_KEY = "routeMapPhotos";
+export const INSET_STORAGE_KEY = "routeMapInset";
+// How many site photos fit on the sheet
 export const MAX_PHOTOS = 2;
-export const INSET_STORAGE_PREFIX = "routeMapInset:";
 export const ROUTE_MAP_TYPE = "ROUTE MAP";
 
 // Name printed in the "Digitally signed by" block of the sheet
@@ -24,7 +24,6 @@ export const CYAN = "#19c6f0";
 export const ROUTE_COLOR = "#1d4ed8";
 export const HATCH_GREEN = "#16a34a";
 export const LABEL_YELLOW = "#ffd400";
-export const BUILDING_FILL = "#8a8a8a";
 
 export const LEAFLET_VERSION = "1.9.4";
 export const SATELLITE_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
@@ -47,12 +46,10 @@ export const DEFAULT_LANDMARK_WIDTH_FT = 80;
 export const DEFAULT_LANDMARK_HEIGHT_FT = 60;
 // Radius around a click that is searched for a road when the user picks the main road by hand
 export const PICK_ROAD_TOLERANCE_M = 60;
-// Radius of the extra data load around the map centre ("LOAD MAP DATA HERE")
-export const EXTRA_LOAD_ROAD_RADIUS_M = 700;
-export const EXTRA_LOAD_BUILDING_RADIUS_M = 400;
+// Zoom levels of the "close / normal / wide" view buttons of the editor, and the zoom a new map starts with
+export const VIEW_PRESETS = { close: 18, normal: 17, wide: 16 };
+export const DEFAULT_MAP_ZOOM = VIEW_PRESETS.normal;
 
-export const EMPTY_POINTS: LatLng[] = [];
-export const EMPTY_LANDMARKS: Landmark[] = [];
 export const EMPTY_DIMS: Boundaries = { east: "", west: "", north: "", south: "" };
 
 // Printing: the page asks the maps to repaint at print size (event), waits for the tiles, then opens the print dialog
@@ -71,3 +68,10 @@ export const SHEET_FONT = {
 
 // Map overlay texts in px: boundary texts and the route distance share one size, road names are one step larger
 export const MAP_FONT_PX = { fine: 8, small: 9 };
+
+// Size (mm) of the two map boxes on the sheet. The editor shows the maps at exactly this size, so the part of the world
+// that is framed in the editor is the part that is printed.
+export const MAP_BOX_MM = {
+  satellite: { w: 127.6, h: 72 },
+  plan: { w: 193.4, h: 117.4 },
+};

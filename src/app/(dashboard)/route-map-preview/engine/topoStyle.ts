@@ -1,13 +1,14 @@
 // Vector "topo" basemap of the route map.
 //
 // - Roads, water, parks, place / road / POI names: OpenStreetMap data served as vector tiles by OpenFreeMap
-//   (free, no API key), drawn here in a CAD-like topographic style (grey houses, salmon roads with black casing)
+//   (free, no API key), drawn here as a topographic drawing: either a black LINE DRAWING (every edge of a road and a
+//   house is a black line, like a drawing traced in AutoCAD) or a COLOUR version (grey houses, salmon roads)
 // - Houses: ML building footprints (Google Open Buildings + Microsoft, combined by VIDA, PMTiles on Source Cooperative),
 //   so houses show up even where OpenStreetMap has none
 // - Rendered by MapLibre GL inside the Leaflet map (maplibre-gl-leaflet), so all overlays keep working
 //
 // Everything is loaded from CDNs at run time; nothing has to be installed.
-import { BUILDING_FILL } from "./constants";
+import type { MapStyle } from "./types";
 
 const MAPLIBRE_VERSION = "4.7.1";
 const PMTILES_VERSION = "3.2.0";
@@ -118,7 +119,7 @@ const readBaseResources = async (): Promise<BaseResources> => {
     const bold = stacks.find((f) => f.some((x) => /bold/i.test(x))) || regular;
     return { glyphs: json.glyphs || FALLBACK_GLYPHS, source, fonts: { regular, bold } };
   } catch (e) {
-    
+    console.warn("OpenFreeMap style could not be read, using defaults:", e);
     return { glyphs: FALLBACK_GLYPHS, source: FALLBACK_SOURCE, fonts: FALLBACK_FONTS };
   } finally {
     clearTimeout(timer);
@@ -141,51 +142,108 @@ const roadWidth = (v14: number, extra = 0): any => [
   20, v14 * 64 + extra,
 ];
 
-const ROADS = [
-  { id: "service", classes: ["service", "track"], v14: 0.5, fill: "#fbd9c9" },
-  { id: "minor", classes: ["minor"], v14: 0.7, fill: "#f8c4ad" },
-  { id: "mid", classes: ["secondary", "tertiary"], v14: 1.4, fill: "#f3a583" },
-  { id: "major", classes: ["motorway", "trunk", "primary"], v14: 2.4, fill: "#ee8a62" },
-];
-const CASING = "#2f2f2f";
-const CASING_EXTRA = 1.6;
+// Colours of the two looks. LINES: white ground, white roads between black edge lines, light grey houses with black
+// outlines. COLOUR: coloured ground, salmon roads, grey houses.
+interface Palette {
+  ground: string;
+  residential: string | null;
+  institution: string | null;
+  green: string | null;
+  park: string | null;
+  water: string;
+  waterLine: string;
+  building: string;
+  buildingOutline: string;
+  casing: string;
+  casingExtra: number;
+  road: Record<"service" | "minor" | "mid" | "major", string>;
+  path: string;
+  text: string;
+}
 
-export const buildTopoStyle = async (): Promise<any> => {
+const PALETTES: Record<MapStyle, Palette> = {
+  lines: {
+    ground: "#ffffff",
+    residential: null,
+    institution: null,
+    green: null,
+    park: null,
+    water: "#f1f5f9",
+    waterLine: "#000000",
+    building: "#e4e4e4",
+    buildingOutline: "#000000",
+    casing: "#000000",
+    casingExtra: 1.8,
+    road: { service: "#ffffff", minor: "#ffffff", mid: "#ffffff", major: "#ffffff" },
+    path: "#000000",
+    text: "#000000",
+  },
+  colour: {
+    ground: "#ffffff",
+    residential: "#f6f2ec",
+    institution: "#efeaf3",
+    green: "#ebf4e4",
+    park: "#e3f0da",
+    water: "#cfe6f5",
+    waterLine: "#9cc9e6",
+    building: "#8a8a8a",
+    buildingOutline: "#2b2b2b",
+    casing: "#2f2f2f",
+    casingExtra: 1.6,
+    road: { service: "#fbd9c9", minor: "#f8c4ad", mid: "#f3a583", major: "#ee8a62" },
+    path: "#555555",
+    text: "#1f1f1f",
+  },
+};
+
+const ROADS: { id: "service" | "minor" | "mid" | "major"; classes: string[]; v14: number }[] = [
+  { id: "service", classes: ["service", "track"], v14: 0.5 },
+  { id: "minor", classes: ["minor"], v14: 0.7 },
+  { id: "mid", classes: ["secondary", "tertiary"], v14: 1.4 },
+  { id: "major", classes: ["motorway", "trunk", "primary"], v14: 2.4 },
+];
+
+export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any> => {
   const { glyphs, source, fonts } = await readBaseResources();
+  const c = PALETTES[mapStyle];
 
   const haloWhite = { "text-halo-color": "#ffffff", "text-halo-width": 1.8 };
-  const layers: any[] = [
-    { id: "bg", type: "background", paint: { "background-color": "#ffffff" } },
+  const fill = (id: string, sourceLayer: string, color: string | null, filter?: any): any[] =>
+    color
+      ? [{ id, type: "fill", source: "ofm", "source-layer": sourceLayer, ...(filter ? { filter } : {}), paint: { "fill-color": color } }]
+      : [];
 
-    // Ground
-    {
-      id: "landuse-residential", type: "fill", source: "ofm", "source-layer": "landuse",
-      filter: inClass(["residential"]), paint: { "fill-color": "#f6f2ec" },
-    },
-    {
-      id: "landuse-institution", type: "fill", source: "ofm", "source-layer": "landuse",
-      filter: inClass(["school", "hospital", "stadium", "pitch", "playground", "cemetery"]),
-      paint: { "fill-color": "#efeaf3" },
-    },
-    {
-      id: "landcover-green", type: "fill", source: "ofm", "source-layer": "landcover",
-      filter: inClass(["grass", "wood"]), paint: { "fill-color": "#ebf4e4" },
-    },
-    { id: "park", type: "fill", source: "ofm", "source-layer": "park", paint: { "fill-color": "#e3f0da" } },
-    { id: "water", type: "fill", source: "ofm", "source-layer": "water", paint: { "fill-color": "#cfe6f5" } },
+  const layers: any[] = [
+    { id: "bg", type: "background", paint: { "background-color": c.ground } },
+
+    // Ground (only in the colour look)
+    ...fill("landuse-residential", "landuse", c.residential, inClass(["residential"])),
+    ...fill("landuse-institution", "landuse", c.institution, inClass(["school", "hospital", "stadium", "pitch", "playground", "cemetery"])),
+    ...fill("landcover-green", "landcover", c.green, inClass(["grass", "wood"])),
+    ...fill("park", "park", c.park),
+    { id: "water", type: "fill", source: "ofm", "source-layer": "water", paint: { "fill-color": c.water, "fill-outline-color": c.waterLine } },
     {
       id: "waterway", type: "line", source: "ofm", "source-layer": "waterway",
-      paint: { "line-color": "#9cc9e6", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.6, 18, 3] },
+      paint: { "line-color": c.waterLine, "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.6, 18, 3] },
     },
 
-    // Houses: ML footprints first, OpenStreetMap buildings on top (same look, so overlaps are invisible)
+    // Houses: ML footprints first, OpenStreetMap buildings on top (same look, so overlaps are invisible). Every house gets
+    // a black outline line.
     {
       id: "buildings-ml", type: "fill", source: "vida", "source-layer": BUILDINGS_SOURCE_LAYER, minzoom: 13,
-      paint: { "fill-color": BUILDING_FILL, "fill-outline-color": "#2b2b2b" },
+      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline },
     },
     {
       id: "buildings-osm", type: "fill", source: "ofm", "source-layer": "building", minzoom: 13,
-      paint: { "fill-color": BUILDING_FILL, "fill-outline-color": "#2b2b2b" },
+      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline },
+    },
+    {
+      id: "buildings-ml-line", type: "line", source: "vida", "source-layer": BUILDINGS_SOURCE_LAYER, minzoom: 15,
+      paint: { "line-color": c.buildingOutline, "line-width": 0.8 },
+    },
+    {
+      id: "buildings-osm-line", type: "line", source: "ofm", "source-layer": "building", minzoom: 15,
+      paint: { "line-color": c.buildingOutline, "line-width": 0.8 },
     },
 
     // Railway
@@ -204,19 +262,19 @@ export const buildTopoStyle = async (): Promise<any> => {
     layers.push({
       id: `road-casing-${r.id}`, type: "line", source: "ofm", "source-layer": "transportation", filter: lineFilter(r.classes),
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": CASING, "line-width": roadWidth(r.v14, CASING_EXTRA) },
+      paint: { "line-color": c.casing, "line-width": roadWidth(r.v14, c.casingExtra) },
     })
   );
   ROADS.forEach((r) =>
     layers.push({
       id: `road-fill-${r.id}`, type: "line", source: "ofm", "source-layer": "transportation", filter: lineFilter(r.classes),
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": r.fill, "line-width": roadWidth(r.v14) },
+      paint: { "line-color": c.road[r.id], "line-width": roadWidth(r.v14) },
     })
   );
   layers.push({
     id: "road-path", type: "line", source: "ofm", "source-layer": "transportation", filter: lineFilter(["path"]), minzoom: 15,
-    paint: { "line-color": "#555555", "line-width": 0.8, "line-dasharray": [2, 2] },
+    paint: { "line-color": c.path, "line-width": 0.8, "line-dasharray": [2, 2] },
   });
 
   // Names, like a normal map: roads, places (colonies, wards), points of interest
@@ -231,7 +289,7 @@ export const buildTopoStyle = async (): Promise<any> => {
         "symbol-spacing": 300,
         "text-max-angle": 30,
       },
-      paint: { "text-color": "#1f1f1f", ...haloWhite },
+      paint: { "text-color": c.text, ...haloWhite },
     },
     {
       id: "place-names", type: "symbol", source: "ofm", "source-layer": "place", minzoom: 11,
@@ -244,12 +302,12 @@ export const buildTopoStyle = async (): Promise<any> => {
         "text-letter-spacing": 0.12,
         "text-max-width": 8,
       },
-      paint: { "text-color": "#3a3a3a", ...haloWhite },
+      paint: { "text-color": c.text, ...haloWhite },
     },
     {
       id: "poi-dots", type: "circle", source: "ofm", "source-layer": "poi", minzoom: 15,
       filter: ["has", "name"],
-      paint: { "circle-radius": 2.5, "circle-color": "#555555", "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 },
+      paint: { "circle-radius": 2.5, "circle-color": c.text, "circle-stroke-color": "#ffffff", "circle-stroke-width": 1 },
     },
     {
       id: "poi-names", type: "symbol", source: "ofm", "source-layer": "poi", minzoom: 15,
@@ -262,7 +320,7 @@ export const buildTopoStyle = async (): Promise<any> => {
         "text-offset": [0, 0.5],
         "text-max-width": 7,
       },
-      paint: { "text-color": "#2a2a2a", ...haloWhite },
+      paint: { "text-color": c.text, ...haloWhite },
     }
   );
 
@@ -278,10 +336,10 @@ export const buildTopoStyle = async (): Promise<any> => {
 };
 
 // Creates the Leaflet layer that draws the topo basemap. Throws when the libraries cannot be loaded.
-export const createTopoLayer = async (L: any): Promise<any> => {
+export const createTopoLayer = async (L: any, mapStyle: MapStyle = "lines"): Promise<any> => {
   await loadVectorLibs();
   if (typeof L.maplibreGL !== "function") throw new Error("maplibre-gl-leaflet is not available");
-  const style = await buildTopoStyle();
+  const style = await buildTopoStyle(mapStyle);
   // preserveDrawingBuffer keeps the picture available for printing / saving as PDF
   return L.maplibreGL({ style, attribution: TOPO_ATTRIBUTION, preserveDrawingBuffer: true });
 };

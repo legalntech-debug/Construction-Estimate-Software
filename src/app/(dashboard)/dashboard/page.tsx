@@ -1,5 +1,6 @@
 'use client';
 
+import AdminInsights from './components/AdminInsights';
 import { useState, useEffect, useMemo, useCallback, memo, type ComponentType } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
@@ -134,7 +135,7 @@ const TxnRow = memo(function TxnRow({ est, onHistory }: { est: any; onHistory: (
   const isPaid = statusUpper === 'RECEIVED' || statusUpper === 'PAID' || statusUpper === 'COMPLETED';
 
   return (
-    <tr className="border-t hover:bg-slate-50 text-xs font-sans tracking-wide">
+    <tr className="border-t even:bg-slate-50/60 hover:bg-blue-50/60 transition-colors text-xs font-sans tracking-wide">
       <td className="p-3 font-bold text-blue-600 uppercase text-center">{est.ref_no}</td>
       <td className="p-3 text-slate-600 text-center whitespace-nowrap">{formattedDate}</td>
       <td className="p-3 uppercase text-center">
@@ -182,6 +183,7 @@ export default function DashboardPage() {
   const [showNotifications, setShowNotifications] = useState(false);
 
   // ✅ View Switcher
+  const [showInsights, setShowInsights] = useState(false);
   const [adminView, setAdminView] = useState<'dashboard' | 'analytics'>('dashboard');
 
   // ✅ Analytics Filters
@@ -666,7 +668,7 @@ export default function DashboardPage() {
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-slate-50 p-2 sm:p-4">
       {/* HEADER */}
-      <div className="flex justify-between items-center gap-2 bg-white px-3 py-2.5 sm:p-4 rounded-xl shadow-sm border border-slate-200 shrink-0">
+      <div className="flex justify-between items-center gap-2 bg-white px-3 py-2.5 sm:p-4 rounded-2xl shadow-sm border border-slate-200 border-t-4 border-t-blue-700 shrink-0">
         {/* LEFT: Menu + Switcher / Title (shrinkable, so right side never gets pushed out) */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
           <button
@@ -1014,26 +1016,24 @@ export default function DashboardPage() {
                 />
               )}
 
+              {showInsights && !dataLoading && <AdminInsights rows={deduplicatedList} isAdmin={!!userData.isAdmin} onClose={() => setShowInsights(false)} />}
+
               {/* Simple summary table + filter options (all in one place, less space) */}
               <div className="shrink-0 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                <table className="w-full text-center border-collapse">
-                  <thead>
-                    <tr className="bg-slate-900 text-slate-300 text-[10px] sm:text-xs uppercase tracking-wider">
-                      <th className="py-2 font-bold">Total</th>
-                      <th className="py-2 font-bold">Received</th>
-                      <th className="py-2 font-bold">Pending</th>
-                      <th className="py-2 font-bold">Entries</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr className="text-sm sm:text-xl font-black">
-                      <td className="py-2 text-slate-800">{dataLoading ? '…' : `₹${totalValue.toLocaleString()}`}</td>
-                      <td className="py-2 text-green-600">{dataLoading ? '…' : `₹${receivedAmount.toLocaleString()}`}</td>
-                      <td className="py-2 text-red-600">{dataLoading ? '…' : `₹${pendingAmount.toLocaleString()}`}</td>
-                      <td className="py-2 text-blue-600">{dataLoading ? '…' : deduplicatedList.length}</td>
-                    </tr>
-                  </tbody>
-                </table>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-px bg-slate-200">
+                  {[
+                    { l: 'Total', v: dataLoading ? '…' : `₹${totalValue.toLocaleString('en-IN')}`, c: 'text-slate-900', bar: 'bg-slate-800' },
+                    { l: 'Received', v: dataLoading ? '…' : `₹${receivedAmount.toLocaleString('en-IN')}`, c: 'text-emerald-600', bar: 'bg-emerald-500' },
+                    { l: 'Pending', v: dataLoading ? '…' : `₹${pendingAmount.toLocaleString('en-IN')}`, c: 'text-rose-600', bar: 'bg-rose-500' },
+                    { l: 'Entries', v: dataLoading ? '…' : String(deduplicatedList.length), c: 'text-blue-600', bar: 'bg-blue-500' },
+                  ].map((k) => (
+                    <div key={k.l} className="relative bg-white px-4 py-3 text-left">
+                      <span className={`absolute left-0 top-0 bottom-0 w-1 ${k.bar}`} />
+                      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">{k.l}</p>
+                      <p className={`text-lg sm:text-2xl font-black tracking-tight ${k.c}`}>{k.v}</p>
+                    </div>
+                  ))}
+                </div>
                 <div className="flex items-center justify-between gap-2 p-2 border-t border-slate-200 bg-slate-50">
                   <div className="flex gap-1.5 overflow-x-auto min-w-0">
                     {['All', 'Paid', 'Pending'].map((type) => (
@@ -1049,6 +1049,12 @@ export default function DashboardPage() {
                     ))}
                   </div>
                   <button
+                    onClick={() => setShowInsights((v) => !v)}
+                    className={`text-xs font-bold px-4 py-1.5 rounded-lg transition cursor-pointer shrink-0 border ${showInsights ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'}`}
+                  >
+                    📊 {userData.isAdmin ? 'Insights' : 'My Insights'}
+                  </button>
+                  <button
                     onClick={() => router.push('/wallet-ledger')}
                     disabled={!isApproved}
                     title={isApproved ? 'Wallet & Ledger Passbook' : 'Ledger locked pending approval'}
@@ -1059,10 +1065,10 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="flex-1 min-h-[320px] overflow-auto bg-white rounded-xl shadow-sm border border-slate-200">
+              <div className="flex-1 min-h-[320px] overflow-auto bg-white rounded-2xl shadow-sm border border-slate-200">
                 <table className="w-full text-left border-collapse table-fixed min-w-[1250px]">
                   <thead className="sticky top-0 z-10">
-                    <tr className="bg-slate-900 text-white text-xs uppercase tracking-wider text-center select-none">
+                    <tr className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white text-xs uppercase tracking-wider text-center select-none">
                       <th style={{ width: `${refWidth}px` }} className="p-2 text-center relative group">
                         <div className="flex flex-col gap-1 items-center">
                           <span className="px-1 text-[10px] font-bold text-slate-300">REF NO</span>

@@ -1,5 +1,6 @@
 "use client";
 
+import { saveIssuedPdf } from "@/lib/issuedPdf";
 import { signPdfOnServer } from "./signPdfClient";
 import { useClearOnLeave } from "../subdivision-plan/useClearOnLeave";
 import React, { useEffect, useState, useMemo, useCallback } from "react";
@@ -443,6 +444,7 @@ export default function SubdivisionPlanPreview() {
     const saved = await payment.syncPaidRecord();
     if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
     const pdf = await buildPlanPdf({ isMobile, title: pdfFileName });
+    saveIssuedPdf(refNo, pdf);
     // DIGITAL SIGN option → real cryptographic signature (certificate shows in Adobe Reader)
     if (!pdf || signMode !== "DIGITAL") return pdf;
     const res = await signPdfOnServer(pdf, refNo);

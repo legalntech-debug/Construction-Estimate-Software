@@ -1,17 +1,28 @@
 "use client";
-// Shows the fixed size A4 sheet at a size that fits the screen. On a phone or a small window the sheet is scaled down
-// to the width of the screen ("fit"); "actual" shows it at 100 % and the area scrolls sideways. The sheet itself is
-// never changed (it keeps its millimetre size), so printing and the map coordinates stay exact.
+// Shows a fixed size box (the A4 sheet by default, or a map box of the editor) at a size that fits the screen. On a phone
+// or a small window the box is scaled down to the width of the screen ("fit"); "actual" shows it at 100 % and the area
+// scrolls sideways. The box itself is never changed (it keeps its millimetre size), so printing and the map coordinates
+// stay exact.
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 const MM_TO_PX = 96 / 25.4;
-const SHEET_WIDTH_PX = 297 * MM_TO_PX;
-const SHEET_HEIGHT_PX = 210 * MM_TO_PX;
 
 export type ViewMode = "fit" | "actual";
 
-export default function SheetViewport({ mode, children }: { mode: ViewMode; children: ReactNode }) {
+export default function SheetViewport({
+  mode,
+  children,
+  widthMm = 297,
+  heightMm = 210,
+}: {
+  mode: ViewMode;
+  children: ReactNode;
+  widthMm?: number;
+  heightMm?: number;
+}) {
+  const SHEET_WIDTH_PX = widthMm * MM_TO_PX;
+  const SHEET_HEIGHT_PX = heightMm * MM_TO_PX;
   const hostRef = useRef<HTMLDivElement>(null);
   const [hostWidth, setHostWidth] = useState(0);
 

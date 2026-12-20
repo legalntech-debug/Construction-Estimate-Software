@@ -1,5 +1,5 @@
-// Plot geometry: the plot outline is built from the entered side lengths and area (so it is not forced to 90 degree
-// corners), turned to follow the street, and can be replaced by a footprint or a hand drawn polygon.
+// Plot geometry: the plot outline is built from the entered side lengths (a rectangle or a trapezoid), turned to follow
+// the street, and can be replaced by a building footprint or a hand drawn polygon.
 // Pure TypeScript without DOM access.
 import { METERS_PER_DEGREE_LAT, toRad } from "./routeMapGeo";
 import type { LatLng } from "./routeMapGeo";
@@ -55,23 +55,30 @@ const positive = (v: string) => {
   return n > 0 ? n : 0;
 };
 
-// Side lengths (ft) and area (sq ft) of the plot. Missing sides are derived from the opposite side or from the area.
-export const plotSidesFt = (dims: Boundaries, plotArea: string): { sides: PlotSides; areaSqFt: number } => {
+// Area (sq ft) that follows from the side lengths (average of opposite sides multiplied), or 0 when they are not given
+export const sidesArea = (dims: Boundaries): number => {
+  const n = positive(dims.north);
+  const s = positive(dims.south);
+  const e = positive(dims.east);
+  const w = positive(dims.west);
+  const width = n && s ? (n + s) / 2 : n || s;
+  const height = e && w ? (e + w) / 2 : e || w;
+  return width && height ? width * height : 0;
+};
+
+// Side lengths (ft) of the plot. Missing sides are taken from the opposite side or derived from the area.
+export const plotSidesFt = (dims: Boundaries, plotArea: string): PlotSides => {
   const area = parseFloat(String(plotArea).replace(/,/g, "")) || 0;
   const n = positive(dims.north);
   const s = positive(dims.south);
   const e = positive(dims.east);
   const w = positive(dims.west);
-  // East-west and north-south extent
   const width = n && s ? (n + s) / 2 : n || s;
   const height = e && w ? (e + w) / 2 : e || w;
   const fallbackSide = area > 0 ? Math.sqrt(area) : 30;
   const W = width || (height && area > 0 ? area / height : fallbackSide);
   const H = height || (width && area > 0 ? area / width : fallbackSide);
-  return {
-    sides: { north: n || s || W, south: s || n || W, east: e || w || H, west: w || e || H },
-    areaSqFt: area > 0 ? area : W * H,
-  };
+  return { north: n || s || W, south: s || n || W, east: e || w || H, west: w || e || H };
 };
 
 const shoelace = (pts: Pt[]) => {
@@ -131,61 +138,19 @@ const centered = (pts: Pt[]): Pt[] => {
   return pts.map(([x, y]) => [x - cx, y - cy]);
 };
 
-const AREA_TOLERANCE = 0.08;
-const MAX_LEAN_DEG = 75;
-
-// Plot outline (feet, centred) from the side lengths: a plain rectangle / trapezoid when the lengths already agree with
-// the area, otherwise the leaning quadrilateral whose area matches the entered area.
-export const solveQuadFt = (sides: PlotSides, areaSqFt: number): Pt[] => {
+// Plot outline (feet, centred) from the side lengths: a rectangle, or a trapezoid when opposite sides differ.
+// When the four lengths cannot close up, a rectangle of the average sizes is used.
+export const solveQuadFt = (sides: PlotSides): Pt[] => {
   const straight = buildQuad(sides, 0);
-  if (straight && Math.abs(Math.abs(shoelace(straight)) - areaSqFt) / areaSqFt <= AREA_TOLERANCE) return centered(straight);
-
-  // Look for the lean angle (smallest first) at which the area equals the entered area
-  const areaAt = (beta: number) => {
-    const q = buildQuad(sides, beta);
-    return q ? Math.abs(shoelace(q)) : NaN;
-  };
-  let bestBeta: number | null = null;
-  for (const direction of [1, -1]) {
-    let prevBeta = 0;
-    let prevF = areaAt(0) - areaSqFt;
-    for (let deg = 0.5; deg <= MAX_LEAN_DEG; deg += 0.5) {
-      const beta = (direction * deg * Math.PI) / 180;
-      const f = areaAt(beta) - areaSqFt;
-      if (!isNaN(f) && !isNaN(prevF) && Math.sign(f) !== Math.sign(prevF)) {
-        // Bisection between the two samples
-        let lo = prevBeta;
-        let hi = beta;
-        for (let i = 0; i < 40; i++) {
-          const mid = (lo + hi) / 2;
-          const fm = areaAt(mid) - areaSqFt;
-          if (isNaN(fm)) break;
-          if (Math.sign(fm) === Math.sign(areaAt(lo) - areaSqFt)) lo = mid;
-          else hi = mid;
-        }
-        const root = (lo + hi) / 2;
-        if (bestBeta === null || Math.abs(root) < Math.abs(bestBeta)) bestBeta = root;
-        break;
-      }
-      if (!isNaN(f)) {
-        prevBeta = beta;
-        prevF = f;
-      }
-    }
-  }
-  const solved = bestBeta !== null ? buildQuad(sides, bestBeta) : null;
-  if (solved) return centered(solved);
   if (straight) return centered(straight);
-
-  // The lengths cannot form a quadrilateral: fall back to a rectangle of the average sizes
   const W = (sides.north + sides.south) / 2;
   const H = (sides.east + sides.west) / 2;
   return [[-W / 2, H / 2], [W / 2, H / 2], [W / 2, -H / 2], [-W / 2, -H / 2]];
 };
 
 // Plot ring (NW, NE, SE, SW) on the map: centred on a point and turned clockwise by angleDeg
-export const quadRing = (center: LatLng, sides: PlotSides, areaSqFt: number, angleDeg: number): LatLng[] =>
-  solveQuadFt(sides, areaSqFt).map(([xFt, yFt]) => {
+export const quadRing = (center: LatLng, sides: PlotSides, angleDeg: number): LatLng[] =>
+  solveQuadFt(sides).map(([xFt, yFt]) => {
     const [e, n] = rotateOffset(xFt * FEET_TO_METERS, yFt * FEET_TO_METERS, angleDeg);
     return offsetLatLng(center, e, n);
   });

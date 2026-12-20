@@ -1057,22 +1057,43 @@ export default function ConstructionPlanInput() {
     selectedClientName, representative,
   };
 
+  // v22: PERFORMANCE - number type karte waqt har keystroke par poora plan (0.5-1.3 s) dobara nahi banta.
+  //   Input values turant state me jaati hain (typing smooth), par plan engine sirf 450 ms ruk kar (typing band hone par) chalta hai.
+  const planDeps = {
+    measurementUnit, roadFacingOption, parkingSide, plotShape, plotShapeParams, plotArea, coverageType, plotDimensions, dimDetails,
+    setbackInputs, boundaryNorth, boundarySouth, boundaryEast, boundaryWest, selectedFloors, floorData, floorBhkConfig, floorRooms,
+    planningMode, floorSettings, groundStairPos, groundStairOffset, groundFloorProgram,
+  };
+  const [dp, setDp] = useState(planDeps);
+  const planDepsRef = useRef(planDeps);
+  planDepsRef.current = planDeps;
+  useEffect(() => {
+    const t = setTimeout(() => setDp(planDepsRef.current), 450);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    measurementUnit, roadFacingOption, parkingSide, plotShape, plotShapeParams, plotArea, coverageType, plotDimensions, dimDetails,
+    setbackInputs, boundaryNorth, boundarySouth, boundaryEast, boundaryWest, selectedFloors, floorData, floorBhkConfig, floorRooms,
+    planningMode, floorSettings, groundStairPos, groundStairOffset, groundFloorProgram,
+  ]);
+
   const liveGeneratedPlan = useMemo(() => {
     try {
       return generateCompleteConstructionPlan({
         ...planMetaRef.current,
-        measurementUnit,
-        roadFacingOption: roadFacingOption || "1 SIDE ROAD (SOUTH)",
-        parkingSide,
-        plotShape: plotShape || "RECTANGULAR",
-        plotAngles: plotShapeParams.angles,
-        plotSlant: plotShapeParams.slant,
-        plotArea, coverageType, plotDimensions, dimDetails, setbackInputs,
-        boundaries: { north: boundaryNorth, south: boundarySouth, east: boundaryEast, west: boundaryWest },
-        selectedFloors, floorData, floorBhkConfig, floorRooms, planningMode, floorSettings,
-        groundStairPosition: groundStairPos,
-        groundStairRelativeOffset: groundStairOffset,
-        groundFloorProgram,
+        measurementUnit: dp.measurementUnit,
+        roadFacingOption: dp.roadFacingOption || "1 SIDE ROAD (SOUTH)",
+        parkingSide: dp.parkingSide,
+        plotShape: dp.plotShape || "RECTANGULAR",
+        plotAngles: dp.plotShapeParams.angles,
+        plotSlant: dp.plotShapeParams.slant,
+        plotArea: dp.plotArea, coverageType: dp.coverageType, plotDimensions: dp.plotDimensions, dimDetails: dp.dimDetails, setbackInputs: dp.setbackInputs,
+        boundaries: { north: dp.boundaryNorth, south: dp.boundarySouth, east: dp.boundaryEast, west: dp.boundaryWest },
+        selectedFloors: dp.selectedFloors, floorData: dp.floorData, floorBhkConfig: dp.floorBhkConfig, floorRooms: dp.floorRooms,
+        planningMode: dp.planningMode, floorSettings: dp.floorSettings,
+        groundStairPosition: dp.groundStairPos,
+        groundStairRelativeOffset: dp.groundStairOffset,
+        groundFloorProgram: dp.groundFloorProgram,
       });
     } catch (error) {
       
@@ -1080,15 +1101,7 @@ export default function ConstructionPlanInput() {
     }
     // customerName, propertyAddress, selectedClientName, representative, caseType and
     // fee fields are intentionally excluded (see planMetaRef above).
-  }, [
-    measurementUnit, roadFacingOption,
-    parkingSide,
-    plotShape, plotShapeParams,
-    plotArea, coverageType, plotDimensions, dimDetails, setbackInputs, boundaryNorth,
-    boundarySouth, boundaryEast, boundaryWest, selectedFloors, floorData, floorBhkConfig,
-    floorRooms, planningMode, floorSettings,
-    groundStairPos, groundStairOffset, groundFloorProgram,
-  ]);
+  }, [dp]);
 
   const enrichedFloorData = useMemo(() => {
     if (liveGeneratedPlan?.floorData) return liveGeneratedPlan.floorData;

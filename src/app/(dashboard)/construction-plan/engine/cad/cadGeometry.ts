@@ -139,7 +139,7 @@ export function generateWallsFromRooms(
     });
 
     if (existing) {
-      if (!existing.associatedRoomIds.includes(raw.roomId)) {
+      if (!(existing.associatedRoomIds ||= []).includes(raw.roomId)) {
         existing.associatedRoomIds.push(raw.roomId);
       }
       if (raw.isOuter) {

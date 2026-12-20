@@ -9,6 +9,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import RazorpayRevenueChart from '@/app/components/RazorpayRevenueChart';
 import PushNotificationManager from '@/components/PushNotificationManager';
+import { notifyUserPush, rechargeApprovedText } from '@/lib/pushNotify';
 
 import {
   EXCLUDED_ADMIN_USER_ID, FINANCE_RULES_VERSION, loadFinanceContext, isRefundedRef, buildRevenueTxns, fetchAll, fetchRevenueSources, inr, inr0, istMonthKey,
@@ -401,6 +402,7 @@ export default function AdminDashboardPage(props: {
         catch (e) { await supabase.from('wallet_recharges').update({ status: 'PENDING' }).eq('id', req.id); throw e; }
       }
       notify(`Approved ${inr(toNum(req.amount))} for ${req.user_name || 'user'}. Wallet credited.`, 'success');
+      { const t = rechargeApprovedText(toNum(req.amount)); void notifyUserPush(req.user_id, t.title, t.body, '/wallet-ledger'); }
       afterRechargeChange();
     } catch (e: any) {
       notify(`Could not approve: ${e?.message || e}`, 'error');

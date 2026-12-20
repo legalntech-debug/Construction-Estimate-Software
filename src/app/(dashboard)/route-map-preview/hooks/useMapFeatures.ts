@@ -3,25 +3,17 @@
 // road lines mode) and keeps the status text for the toolbar and the map.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EMPTY_FEATURES, loadAround } from "../engine/routeMapGeo";
-import type { LatLng, LoadOptions, LoadOutcome, LoadPart, MapFeatures } from "../engine/routeMapGeo";
+import type { LatLng, LoadOptions, LoadOutcome, MapFeatures } from "../engine/routeMapGeo";
 import type { BaseMode, MapViewState } from "../engine/types";
-import { EXTRA_LOAD_BUILDING_RADIUS_M, EXTRA_LOAD_ROAD_RADIUS_M } from "../engine/constants";
 
-// Which data a base map needs: the topo map only needs the roads (for the main road search); the road lines mode
-// draws roads, buildings and colonies itself.
-const partsFor = (mode: BaseMode): LoadPart[] => (mode === "lines" ? ["roads", "buildings", "areas"] : ["roads"]);
+// Radius (m) of the extra road load around the current map centre
+const EXTRA_LOAD_ROAD_RADIUS_M = 3000;
 
 // Message for the toolbar and the map after a load finished
-const finishMessage = (outcome: LoadOutcome, mode: BaseMode) => {
-  if (!outcome.ok) {
-    return mode === "lines"
-      ? `MAP DATA UNAVAILABLE (${outcome.error || "NO RESPONSE"}) - RELOAD OR USE STREET MAP`
-      : `MAIN ROAD SEARCH UNAVAILABLE (${outcome.error || "NO RESPONSE"}) - RELOAD, OR DRAW THE ROUTE BY HAND`;
-  }
-  if (outcome.features.roads.length === 0) {
-    return mode === "lines" ? "NO ROAD DATA HERE - USE STREET MAP OR DRAW THE ROUTE" : "NO ROAD DATA FOR THE MAIN ROAD SEARCH - DRAW THE ROUTE BY HAND";
-  }
-  return outcome.warning || "";
+const finishMessage = (outcome: LoadOutcome) => {
+  if (!outcome.ok) return `MAIN ROAD SEARCH UNAVAILABLE (${outcome.error || "NO RESPONSE"}) - RELOAD, OR DRAW THE ROUTE BY HAND`;
+  if (outcome.features.roads.length === 0) return "NO ROAD DATA FOR THE MAIN ROAD SEARCH - DRAW THE ROUTE BY HAND";
+  return "";
 };
 
 export interface MapStatus {
@@ -30,12 +22,10 @@ export interface MapStatus {
 }
 
 // site: the coordinate entered on the form (null while it is not valid); data is loaded around it once
-export function useMapFeatures(site: LatLng | null, baseMode: BaseMode) {
+export function useMapFeatures(site: LatLng | null, _baseMode?: BaseMode) {
   const [features, setFeatures] = useState<MapFeatures>(EMPTY_FEATURES);
   const [status, setStatus] = useState<MapStatus>({ busy: false, message: "" });
   const loadedSiteRef = useRef("");
-  // True once buildings and colonies were downloaded as well (needed by the road lines mode only)
-  const fullDataLoadedRef = useRef(false);
 
   // Runs a data load. Roads are drawn as soon as they arrive; the message follows the progress.
   const runLoad = useCallback(
@@ -51,21 +41,19 @@ export function useMapFeatures(site: LatLng | null, baseMode: BaseMode) {
         options
       );
       setFeatures(outcome.features);
-      setStatus({ busy: false, message: finishMessage(outcome, baseMode) });
+      setStatus({ busy: false, message: finishMessage(outcome) });
       return outcome;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [baseMode]
+    []
   );
 
   // Initial load around the property
   const loadSite = useCallback(
     async (s: LatLng, skipCache: boolean) => {
-      const parts = partsFor(baseMode);
-      const outcome = await runLoad(s, EMPTY_FEATURES, { findMainRoad: true, skipCache, parts });
-      fullDataLoadedRef.current = parts.includes("buildings") && outcome.ok;
+      await runLoad(s, EMPTY_FEATURES, { findMainRoad: true, skipCache });
     },
-    [baseMode, runLoad]
+    [runLoad]
   );
 
   const siteLat = site?.lat;
@@ -80,15 +68,6 @@ export function useMapFeatures(site: LatLng | null, baseMode: BaseMode) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteLat, siteLng]);
 
-  // Switching to the road lines mode needs buildings and colonies, which the topo map does not download
-  useEffect(() => {
-    if (siteLat === undefined || siteLng === undefined) return;
-    if (baseMode !== "lines" || fullDataLoadedRef.current || !loadedSiteRef.current) return;
-    fullDataLoadedRef.current = true;
-    runLoad({ lat: siteLat, lng: siteLng }, features, { parts: ["buildings", "areas"] });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseMode]);
-
   const reload = useCallback(() => {
     if (siteLat === undefined || siteLng === undefined) return;
     setFeatures(EMPTY_FEATURES);
@@ -101,12 +80,10 @@ export function useMapFeatures(site: LatLng | null, baseMode: BaseMode) {
       if (!view) return;
       runLoad({ lat: view.lat, lng: view.lng }, features, {
         skipCache: true,
-        parts: partsFor(baseMode),
         roadRadiusM: EXTRA_LOAD_ROAD_RADIUS_M,
-        buildingRadiusM: EXTRA_LOAD_BUILDING_RADIUS_M,
       });
     },
-    [baseMode, features, runLoad]
+    [features, runLoad]
   );
 
   const setMessage = useCallback((message: string) => setStatus({ busy: false, message }), []);

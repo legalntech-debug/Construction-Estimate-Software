@@ -223,14 +223,14 @@ async function fetchServicesChunk(client: any, ids: string[]) {
         body: JSON.stringify({ userIds: ids }),
       });
 
-    let res = await callApi(token);
+    let res = await callApi(token as string);
 
     if (res.status === 401 && client?.auth?.refreshSession) {
       try {
         const { data: refreshed } = await client.auth.refreshSession();
         if (refreshed?.session?.access_token) {
           token = refreshed.session.access_token;
-          res = await callApi(token);
+          res = await callApi(refreshed.session.access_token);
         }
       } catch {}
     }

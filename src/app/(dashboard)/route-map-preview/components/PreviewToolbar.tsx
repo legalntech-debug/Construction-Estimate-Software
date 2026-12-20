@@ -105,7 +105,6 @@ export default function PreviewToolbar(p: PreviewToolbarProps) {
       <div className={rowClass}>
         <span className="font-bold text-xs sm:text-sm">ROUTE MAP BASE:</span>
         <button onClick={() => p.onBaseModeChange("topo")} className={p.baseMode === "topo" ? activeBtn : toolBtn}>TOPO MAP (AUTO)</button>
-        <button onClick={() => p.onBaseModeChange("lines")} className={p.baseMode === "lines" ? activeBtn : toolBtn}>ROAD LINES</button>
         <button onClick={() => p.onBaseModeChange("tiles")} className={p.baseMode === "tiles" ? activeBtn : toolBtn}>STREET MAP</button>
         <button onClick={p.onReloadData} disabled={p.mapBusy} className={`${toolBtn} disabled:opacity-40`}>↻ RELOAD DATA</button>
         <button onClick={p.onLoadHere} disabled={p.mapBusy || !p.canLoadHere} className={`${toolBtn} disabled:opacity-40`}>⬇ LOAD MAP DATA HERE</button>

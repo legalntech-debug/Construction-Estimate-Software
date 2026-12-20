@@ -5,6 +5,7 @@ import { useState, useEffect, useMemo, useCallback, memo, type ComponentType } f
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import PushNotificationManager from '@/components/PushNotificationManager';
 import ApprovalNotificationBell from './components/ApprovalNotificationBell';
 import { useRechargeAlerts } from './lib/useRechargeAlerts';
 import { syncWalletBalance } from '@/lib/walletBalance';
@@ -951,6 +952,8 @@ export default function DashboardPage() {
               </button>
             </div>
           )}
+
+          <PushNotificationManager />
 
           {showPremiumBillClearAlert && (
             <div className="bg-blue-900 text-white p-3 sm:px-5 sm:py-4 rounded-xl shadow-lg flex flex-col sm:flex-row items-center justify-between gap-3">

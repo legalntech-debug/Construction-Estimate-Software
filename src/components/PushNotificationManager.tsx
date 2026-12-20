@@ -54,7 +54,9 @@ export default function PushNotificationManager() {
       // Supabase mein subscription save karein
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        await supabase.from('push_subscriptions').insert({
+        const { data: mine } = await supabase.from('push_subscriptions').select('id, subscription').eq('user_id', user.id);
+        const dup = (mine || []).some((r: any) => r?.subscription?.endpoint === sub.endpoint);
+        if (!dup) await supabase.from('push_subscriptions').insert({
           user_id: user.id,
           subscription: sub
         });

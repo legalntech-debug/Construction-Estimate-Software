@@ -173,5 +173,6 @@ export const getItemRate = (stateName: string, itemName: string): number => {
   // Agar koi 'routeMap' maange, toh hum usko automatically 'locationPlan' ka rate de denge kyunki dono same hain
   const targetItem = itemName === "routeMap" ? "locationPlan" : itemName;
 
-  return statePrices[targetItem] || statePrices["estimate"] || 0;
+  const priceMap = statePrices as unknown as Record<string, number>;
+  return priceMap[targetItem] || priceMap["estimate"] || 0;
 };

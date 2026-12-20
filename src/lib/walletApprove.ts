@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase';
 import { syncWalletBalance } from '@/lib/walletBalance';
+import { notifyUserPush, rechargeApprovedText } from '@/lib/pushNotify';
 
 /**
  * ONE place that approves a wallet recharge (dashboard list AND wallet-ledger modal use it).
@@ -37,6 +38,7 @@ export async function approveRecharge(
       if (d.ok) {
         // make profiles.wallet_balance equal to the ledger number right now (no need to open the ledger page)
         const synced = await syncWalletBalance(supabase, req.user_id);
+        { const t = rechargeApprovedText(req.amount); void notifyUserPush(req.user_id, t.title, t.body, '/wallet-ledger'); } // phone notification to the user
         return { ok: true, balance: synced ?? Number(d.balance) };
       }
       return { ok: false, reason: d.reason === 'already_processed' ? 'already_processed' : 'error', message: d.reason };

@@ -126,8 +126,8 @@ export function placeRoomLabel(inp: PlaceLabelInput): LabelPlacement {
   const rcy = inp.room.y + inp.room.h / 2;
 
   type Cand = { fit: Fit; box: Box; rank: number };
-  let best: Cand | null = null;
-  let bestAny: Cand | null = null;
+  let best = null as Cand | null;
+  let bestAny = null as Cand | null;
 
   // Variants order = preference (poora naam pehle). Pehla variant jo ok fit ho, use priority milti hai.
   inp.nameVariants.forEach((lines, vIdx) => {

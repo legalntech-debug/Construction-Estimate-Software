@@ -1207,7 +1207,7 @@ export default function ConstructionPlanInput() {
         roomEditorFloor={roomEditorFloor}
         floorRooms={floorRooms || {}}
         planningMode={planningMode as "AUTO" | "MANUAL"}
-        setPlanningMode={setPlanningMode}
+        setPlanningMode={setPlanningMode as unknown as React.Dispatch<React.SetStateAction<"AUTO" | "MANUAL">>}
         floorSettings={floorSettings || {}}
         settingsFloor={settingsFloor}
         setSettingsFloor={(floor) => { if (floor) ensureFloorSettings(floor); setSettingsFloor(floor); }}

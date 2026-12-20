@@ -184,11 +184,11 @@ export function planWingRooms(plan: any, fit: PlotShapeFit, isGround: boolean): 
                 doors: [mkDoor(rr, spineWall, vToGlobal(vc), 3, did, true)],
                 windows: [] as any[],
               });
-              spine.doors.push(mkDoor(spineRect, cell.col === 'L' ? uStartWall : uEndWall, vToGlobal(vc), 3, did, false));
+              spine.doors!.push(mkDoor(spineRect, cell.col === 'L' ? uStartWall : uEndWall, vToGlobal(vc), 3, did, false));
               // window: outer wall (exterior); toilet ho to bachi hui jagah ke beech
               const wc = hasToilet ? cv0 + (dv - 7.5) / 2 : vc;
-              room.windows.push(mkWindow(rr, outerWall, vToGlobal(wc), 3.5, `${wingTag}-sw-${idx}`));
-              if (cell.row === k - 1) room.windows.push(mkWindow(rr, OPP[nearWall], uAxisIsY ? rr.y + rr.h / 2 : rr.x + rr.w / 2, 3.5, `${wingTag}-sf-${idx}`));
+              room.windows!.push(mkWindow(rr, outerWall, vToGlobal(wc), 3.5, `${wingTag}-sw-${idx}`));
+              if (cell.row === k - 1) room.windows!.push(mkWindow(rr, OPP[nearWall], uAxisIsY ? rr.y + rr.h / 2 : rr.x + rr.w / 2, 3.5, `${wingTag}-sf-${idx}`));
               built.push(room);
               if (hasToilet) {
                 const tU0 = cell.col === 'L' ? cu0 : cu0 + cw - 5;
@@ -295,7 +295,7 @@ export function planWingRooms(plan: any, fit: PlotShapeFit, isGround: boolean): 
         doors: [{ id: tId, wall: uEndWall, widthFeet: 2.5, offsetFeet: 0, doorType: 'TOILET', renderSymbol: true, swingInside: true, sharedOpeningId: tId }],
         windows: [mkWindow(tr, farWall, uAxisIsY ? tr.y + tr.h / 2 : tr.x + tr.w / 2, 2, `${tId}-win`)],
       });
-      toilet.doors[0] = mkDoor(tr, uEndWall, centerAlong, 2.5, tId, true, { doorType: 'TOILET' });
+      toilet.doors![0] = mkDoor(tr, uEndWall, centerAlong, 2.5, tId, true, { doorType: 'TOILET' });
       built.push(toilet);
       // bedroom ki window toilet se bachi jagah ke beech
       const wnd = room.windows[0];

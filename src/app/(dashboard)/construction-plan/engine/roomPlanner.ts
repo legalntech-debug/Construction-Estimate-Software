@@ -1724,7 +1724,7 @@ const parkingDoorW = Math.max(2.0, Math.min(3.5, Number((sizes.parking.w - 1).to
         const waste = (d: number) => (d > 0.5 && d < MINB ? d : 0);
         return zone(top) + zone(bot) - 1.5 * (waste(top) + waste(bot)) - 0.25 * w * h;
       };
-      let bestU: { pick: Pick; u: number; tierIdx: number; label: string } | null = null;
+      let bestU = null as { pick: Pick; u: number; tierIdx: number; label: string } | null;
       const considerUsable = (pick: Pick, rot: boolean, tierIdx: number, label: string) => {
         const u = stairUtil(pick.placement, pick.sW, pick.sH, rot);
         if (!bestU || u > bestU.u + 1e-6) bestU = { pick, u, tierIdx, label };
@@ -3616,7 +3616,7 @@ function buildResidentialLayoutCore(
     const stairW = Math.min(6, Math.max(5.5, stairSpec.requiredWidthFt || 5.5));
     const stairH = Math.min(Math.max(7.5, stairSpec.requiredLengthFt || 8), Math.max(7.5, livingRoom?.h || 8.5));
 
-    if (livingRoom && stairW <= livingRoom.w - 0.4 && stairH <= livingRoom.h) {
+    if (livingRoom && stairW <= livingRoom.w! - 0.4 && stairH <= livingRoom.h!) {
       const existingDoors: any[] = [];
       for (const r of rooms) {
         for (const d of (r.doors || [])) existingDoors.push({ ...d, globalX: (r.x || 0), globalY: (r.y || 0) });
@@ -4066,7 +4066,7 @@ function buildResidentialLayoutCore(
     });
     const livingRoom = rooms[rooms.length - 1];
 
-    if (livingRoom && stairW <= livingRoom.w - 0.25) {
+    if (livingRoom && stairW <= livingRoom.w! - 0.25) {
       const resolved = resolveInheritedStairPosition({
         livingX: livingRoom.x || 0, livingY: livingRoom.y || 0,
         livingW: livingRoom.w || 0, livingH: livingRoom.h || 0,

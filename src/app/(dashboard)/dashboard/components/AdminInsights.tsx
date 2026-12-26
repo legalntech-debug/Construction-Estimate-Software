@@ -36,8 +36,8 @@ export default function AdminInsights({ rows, isAdmin = false, onClose }: { rows
       const valid = !isNaN(d.getTime());
       const isPaid = PAID.includes(st);
       // Admin = platform revenue (what users paid us: Razorpay + wallet). User = income received from own clients.
-      const amt = isAdmin ? Number(r.user_payment || 0) : (isPaid ? fee : 0);
-      if (isAdmin && amt > 0) { if (r.razorpay_payment_id || r.payment_id) { viaRzp += amt; cntRzp++; } else { viaWallet += amt; cntWallet++; } }
+      const amt = isAdmin ? Number(r._rev?.amount || 0) : (isPaid ? fee : 0);
+      if (isAdmin && amt > 0) { if (r._rev?.channel === 'GATEWAY') { viaRzp += amt; cntRzp++; } else { viaWallet += amt; cntWallet++; } }
       total += fee;
       if (isPaid) received += fee; else if (st === 'WAIVED') waived += fee; else pending += fee;
       if (r.user_id) users.add(String(r.user_id));

@@ -3,15 +3,17 @@
 import { LineChart, TrendingUp, TrendingDown } from 'lucide-react';
 import { useMemo } from 'react';
 
-export default function SalesTrendChart({ data }: any) {
+export default function SalesTrendChart({ data, isAdmin }: any) {
   const monthlyData = useMemo(() => {
-    const map: Record<string, { revenue: number; business: number; count: number }> = {};
+    const map: Record<string, { revenue: number; business: number; count: number; rzp: number; wallet: number }> = {};
     data.forEach((r: any) => {
       const d = new Date(r.created_date);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      if (!map[key]) map[key] = { revenue: 0, business: 0, count: 0 };
+      if (!map[key]) map[key] = { revenue: 0, business: 0, count: 0, rzp: 0, wallet: 0 };
       map[key].revenue += Number(r.user_payment || 0);
       map[key].business += Number(r.fee_standard || 0);
+      map[key].rzp += Number(r.rzp_amount || 0);
+      map[key].wallet += Number(r.wallet_amount || 0);
       map[key].count += 1;
     });
     return Object.entries(map)
@@ -53,7 +55,7 @@ export default function SalesTrendChart({ data }: any) {
               Sales Trend
             </h3>
             <p className="text-[10px] text-slate-500 font-medium">
-              Month-wise revenue performance
+              {isAdmin ? 'Month-wise platform revenue (Razorpay + wallet)' : 'Month-wise revenue performance'}
             </p>
           </div>
         </div>
@@ -85,6 +87,12 @@ export default function SalesTrendChart({ data }: any) {
                     ₹{m.revenue > 0 ? (m.revenue >= 1000 ? `${(m.revenue / 1000).toFixed(1)}k` : m.revenue) : '0'}
                   </span>
                   <div className="w-full flex-1 flex items-end">
+                    {isAdmin ? (
+                      <div className="w-full flex flex-col justify-end rounded-t overflow-hidden cursor-pointer" style={{ height: `${Math.max(heightPercent, 3)}%`, minHeight: '6px' }}>
+                        <div className="w-full bg-emerald-500" style={{ flex: m.wallet }} />
+                        <div className="w-full bg-blue-600" style={{ flex: m.rzp }} />
+                      </div>
+                    ) : (
                     <div
                       className={`w-full rounded-t transition-all cursor-pointer ${
                         isCurrentMonth
@@ -93,6 +101,7 @@ export default function SalesTrendChart({ data }: any) {
                       }`}
                       style={{ height: `${Math.max(heightPercent, 3)}%`, minHeight: '6px' }}
                     />
+                    )}
                   </div>
                   <span className={`text-[9px] font-bold uppercase ${
                     isCurrentMonth ? 'text-amber-600' : 'text-slate-500'
@@ -104,6 +113,7 @@ export default function SalesTrendChart({ data }: any) {
                   {/* Tooltip */}
                   <div className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-[10px] font-bold px-2.5 py-1.5 rounded-lg opacity-0 group-hover:opacity-100 transition whitespace-nowrap z-10 pointer-events-none">
                     <div>₹{m.revenue.toLocaleString('en-IN')}</div>
+                    {isAdmin && <div className="text-[9px] text-slate-300 font-medium">Razorpay ₹{m.rzp.toLocaleString('en-IN')} · Wallet ₹{m.wallet.toLocaleString('en-IN')}</div>}
                     <div className="text-[9px] text-slate-300 font-medium">{m.count} entries</div>
                     {isCurrentMonth && (
                       <div className="text-[9px] text-amber-300 font-medium">Current (incomplete)</div>
@@ -117,12 +127,19 @@ export default function SalesTrendChart({ data }: any) {
           {/* Legend */}
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-4 flex-wrap">
+              {isAdmin ? (
+                <>
+                  <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-blue-600" /><span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Razorpay</span></div>
+                  <div className="flex items-center gap-2"><div className="w-3 h-3 rounded bg-emerald-500" /><span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Wallet</span></div>
+                </>
+              ) : (
               <div className="flex items-center gap-2">
                 <div className="w-3 h-3 rounded bg-gradient-to-br from-blue-600 to-indigo-500" />
                 <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">
                   Net Revenue
                 </span>
               </div>
+              )}
               {completeMonths.length > 0 && (
                 <div className="flex items-center gap-2">
                   <div className="w-3 h-3 rounded bg-gradient-to-br from-amber-500 to-amber-400" />

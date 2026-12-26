@@ -118,8 +118,8 @@ export default function RejectSendBackModal({
         <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
           <p className="text-[10px] text-slate-400">
             {isReject
-              ? '⚠️ Partner ko permanently reject kiya jayega. Woh phir se apply nahi kar sakta.'
-              : '📝 Partner ko correction ke liye wapas bheja jayega. Woh details update karke phir se submit kar sakta hai.'}
+              ? '⚠️ The partner will be rejected permanently and cannot apply again.'
+              : '📝 The partner will be sent back for correction and can update the details and submit again.'}
           </p>
         </div>
 

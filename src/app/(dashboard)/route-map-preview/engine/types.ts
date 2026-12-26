@@ -1,12 +1,15 @@
 // Shared types of the route map (input page, final view and the map components).
 import type { LatLng } from "./routeMapGeo";
+import type { CadObject } from "./cad";
 
 export type Boundaries = { east: string; west: string; north: string; south: string };
 
 // topo = vector topo map (default); tiles = plain street map, used automatically when the topo map cannot be loaded
 export type BaseMode = "topo" | "tiles";
 // lines = black line drawing (every edge of roads and houses is a black line); colour = coloured map
-export type MapStyle = "lines" | "colour";
+// layout = schematic drawing (roads with names, landmark areas hatched, no house outlines); lines = black line drawing with every
+// house; colour = coloured map
+export type MapStyle = "layout" | "lines" | "colour";
 
 export interface MapViewState {
   lat: number;
@@ -68,8 +71,15 @@ export interface LayoutData {
   // Lines and name of the main road, kept so the final view can draw them without any search
   main_road_lines?: LatLng[][];
   main_road_label?: MainRoadLabel | null;
-  // Lines drawn by hand (like in a CAD program)
+  // Lines drawn by hand (older records; they are shown as polylines)
   manual_lines?: LatLng[][];
+  // Objects drawn with the CAD tools: lines, polylines, rectangles, circles, texts
+  cad_objects?: CadObject[];
+  // Size of the texts that the plan makes by itself (boundaries, route distance, road name, names of site and landmarks):
+  // 1 = normal
+  text_scale?: number;
+  // The view of the location plan is framed automatically (site, route and main road on the sheet) until the user moves it
+  route_view_auto?: boolean;
   // Names written on the map by hand
   map_texts?: MapText[];
 }
@@ -91,6 +101,8 @@ export interface RouteMapData extends LayoutData {
   plot_ring?: LatLng[];
   // Centre of the plot when its position was adjusted by hand: printed as the coordinate of the property
   site_adjusted?: LatLng | null;
+  // Turn of the plot (degrees clockwise from a north-up plot): the plot sketch uses it to show where north is
+  plot_angle?: number;
   generated_at?: string;
 }
 

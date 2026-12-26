@@ -227,7 +227,7 @@ export default function SubdivisionLayoutWithPlot({
     if (!selected) return;
     const m = mergePieces(pieces, selected.id, idB);
     if (m) commit(m);
-    else alert("Ye do pieces jud nahi sakte.");
+    else alert("These two pieces cannot be merged.");
   };
   const neighbours = selected
     ? infos.filter(
@@ -306,7 +306,7 @@ export default function SubdivisionLayoutWithPlot({
               {dimA}' × {dimC}' ({measurementUnit === "FEET" ? "Feet" : "Meters"})
             </div>
             <div className="text-[10px] text-gray-500">
-              Plot geometry neeche canvas me dikh rahi hai.
+              The plot geometry is shown on the canvas below.
               Plot badalne ke liye input form me "2. PLOT GEOMETRY" use karo.
             </div>
           </section>
@@ -364,7 +364,7 @@ export default function SubdivisionLayoutWithPlot({
             <div className={`border border-black p-2 space-y-3 ${needSel ? "opacity-50" : ""}`}>
               <div className="font-bold">
                 {needSel
-                  ? "PEHLE KOI PIECE SELECT KARO ↑"
+                  ? "SELECT A PIECE FIRST ↑"
                   : `SELECTED: ${selected!.label} (${fmt(selected!.bbox.w)} x ${fmt(selected!.bbox.h)})`}
               </div>
 

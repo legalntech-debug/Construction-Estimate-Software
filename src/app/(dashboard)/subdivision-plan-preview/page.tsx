@@ -442,7 +442,7 @@ export default function SubdivisionPlanPreview() {
     }
     // Reopen + edit ke baad latest layout DB record me save karo
     const saved = await payment.syncPaidRecord();
-    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
+    if (!saved) alert("⚠️ The latest changes could not be saved to the server. Check your internet connection and print again.");
     const pdf = await buildPlanPdf({ isMobile, title: pdfFileName });
     saveIssuedPdf(refNo, pdf);
     // DIGITAL SIGN option → real cryptographic signature (certificate shows in Adobe Reader)
@@ -454,7 +454,7 @@ export default function SubdivisionPlanPreview() {
     const fail = res as { ok: false; reason?: string; detail?: string };
     if (fail.reason !== "not_configured") {
       
-      alert("⚠️ Digital certificate sign nahi ho paya, PDF bina certificate ke ban gayi hai. Dobara try karein.");
+      alert("⚠️ The digital certificate could not be signed; the PDF was created without it. Please try again.");
     }
     return pdf;
   }, [verifyPaidOnServer, payment.syncPaidRecord, isMobile, pdfFileName, signMode, refNo]);
@@ -467,7 +467,7 @@ export default function SubdivisionPlanPreview() {
       if (blob) downloadBlob(blob, pdfFileName);
     } catch (e) {
       
-      alert("PDF banane me problem aayi, dobara try karein.");
+      alert("There was a problem creating the PDF. Please try again.");
     } finally {
       setPdfBusy(null);
     }
@@ -487,11 +487,11 @@ export default function SubdivisionPlanPreview() {
       );
       if (res === "unsupported") {
         downloadBlob(blob, pdfFileName);
-        alert("PDF download ho gayi hai. Ab isse Gmail / WhatsApp me attach karke bhej dein.");
+        alert("The PDF has been downloaded. You can now attach it in Gmail / WhatsApp and send it.");
       }
     } catch (e) {
       
-      alert("PDF share karne me problem aayi, dobara try karein.");
+      alert("There was a problem sharing the PDF. Please try again.");
     } finally {
       setPdfBusy(null);
     }
@@ -519,7 +519,7 @@ export default function SubdivisionPlanPreview() {
       } catch (e) {
         
         w?.close();
-        alert("PDF banane me problem aayi, dobara try karein.");
+        alert("There was a problem creating the PDF. Please try again.");
       } finally {
         setPdfBusy(null);
       }
@@ -532,7 +532,7 @@ export default function SubdivisionPlanPreview() {
     }
     // Print se pehle latest edited layout save karo
     const saved = await payment.syncPaidRecord();
-    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
+    if (!saved) alert("⚠️ The latest changes could not be saved to the server. Check your internet connection and print again.");
     setTimeout(() => window.print(), 200);
   }, [payment, canPrint, isMobile, pdfFileName, makePdf, verifyPaidOnServer]);
 
@@ -754,14 +754,14 @@ export default function SubdivisionPlanPreview() {
             disabled={!!pdfBusy}
             className="px-4 py-1.5 text-xs font-bold rounded text-white bg-emerald-600 cursor-pointer"
           >
-            {pdfBusy === "download" ? "PDF BAN RAHI HAI..." : "⬇️ DOWNLOAD PDF"}
+            {pdfBusy === "download" ? "CREATING PDF..." : "⬇️ DOWNLOAD PDF"}
           </button>
           <button
             onClick={handleSharePdf}
             disabled={!!pdfBusy}
             className="px-4 py-1.5 text-xs font-bold rounded text-white bg-indigo-600 hover:bg-indigo-700 cursor-pointer"
           >
-            {pdfBusy === "share" ? "PDF BAN RAHI HAI..." : "📤 SHARE (WHATSAPP / MAIL)"}
+            {pdfBusy === "share" ? "CREATING PDF..." : "📤 SHARE (WHATSAPP / MAIL)"}
           </button>
         </div>
       )}

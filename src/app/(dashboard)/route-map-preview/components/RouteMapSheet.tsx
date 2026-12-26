@@ -7,13 +7,14 @@ import { useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import type { LatLng } from "../engine/routeMapGeo";
 import type { BaseMode, MapText, RouteMapData } from "../engine/types";
-import { CYAN, DEFAULT_MAP_ZOOM, DISCLAIMER_TEXT, EMPTY_DIMS, SHEET_FONT, SHEET_FONT_FAMILY, SIGNATORY_NAME } from "../engine/constants";
-import { formatCoordinate, formatSignatureDate, mainRoadText } from "../engine/helpers";
+import { CYAN, DEFAULT_MAP_ZOOM, DEFAULT_SATELLITE_ZOOM, EMPTY_DIMS, SHEET_FONT, SHEET_FONT_FAMILY, SIGNATORY_NAME } from "../engine/constants";
+import { formatSignatureDate, planKeepOutPx } from "../engine/helpers";
 import { plotSidesFt, quadRing, rectAround } from "../engine/plotShape";
+import { linesToCadObjects } from "../engine/cad";
 import LeafletMap from "./LeafletMap";
 import type { LandmarkShape } from "./LeafletMap";
-import NorthArrow from "./NorthArrow";
 import PhotoPanel from "./PhotoPanel";
+import PlanOverlays from "./PlanOverlays";
 import PlotSketch from "./PlotSketch";
 
 const NO_LINES: LatLng[][] = [];
@@ -64,7 +65,12 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
     [data.main_road_lines, data.main_road_label]
   );
 
+  // Drawn objects (lines of older records are shown as polylines)
+  const cadObjects = useMemo(() => [...linesToCadObjects(data.manual_lines || NO_LINES), ...(data.cad_objects || [])], [data.manual_lines, data.cad_objects]);
+
   const summary = data.main_road_summary;
+  // Areas of the location plan that the blocks of the sheet cover: map texts keep away from them
+  const keepOut = useMemo(() => planKeepOutPx(!!summary, !!insetImage), [summary, insetImage]);
   const printedLat = data.site_adjusted ? String(data.site_adjusted.lat) : data.latitude;
   const printedLng = data.site_adjusted ? String(data.site_adjusted.lng) : data.longitude;
 
@@ -101,7 +107,7 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
               <LeafletMap
                 site={site}
                 tile="satellite"
-                defaultZoom={DEFAULT_MAP_ZOOM}
+                defaultZoom={DEFAULT_SATELLITE_ZOOM}
                 initialView={data.satellite_view}
                 markerKind="pin"
                 interactive={false}
@@ -117,7 +123,8 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
               site={site}
               tile="street"
               base={base}
-              mapStyle={data.map_style || "lines"}
+              mapStyle={data.map_style || "layout"}
+              textScale={data.text_scale}
               defaultZoom={DEFAULT_MAP_ZOOM}
               initialView={data.route_view}
               markerKind="none"
@@ -125,42 +132,14 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
               plot={{ ring: plotRing, label: "PROPOSED SITE", boundaries: data.boundaries }}
               landmarks={{ items: landmarkShapes, adding: false, onAdd: () => {} }}
               mainRoad={mainRoad}
+              keepOut={keepOut}
               texts={{ items: data.map_texts || NO_TEXTS, adding: false, onAdd: () => {} }}
-              lines={{ items: data.manual_lines || NO_LINES }}
+              cad={{ objects: cadObjects }}
               onTopoFailed={() => setBase("tiles")}
               route={{ points: data.route_points || [], drawing: false, onAddPoint: () => {} }}
             />
 
-            {/* Coordinates and main road */}
-            <div style={{ position: "absolute", top: "2mm", left: "3mm", zIndex: 1200, pointerEvents: "none", maxWidth: "44%" }}>
-              <div style={{ background: "rgba(255,255,255,0.9)", padding: "0.5mm 2mm", fontWeight: 700, fontSize: SHEET_FONT.title, color: CYAN, display: "inline-block" }}>
-                LAT &amp; LONG : {formatCoordinate(printedLat)}, {formatCoordinate(printedLng)}
-              </div>
-              {summary && (
-                <div style={{ marginTop: "1mm", background: "rgba(255,255,255,0.9)", padding: "0.5mm 2mm", fontWeight: 700, fontSize: SHEET_FONT.note, display: "inline-block", lineHeight: 1.25 }}>
-                  {mainRoadText(summary)}
-                </div>
-              )}
-            </div>
-
-            {/* Khasra / cadastral map */}
-            {insetImage && (
-              <img
-                src={insetImage}
-                alt="Khasra map"
-                style={{ position: "absolute", top: "2mm", left: "46%", width: "auto", height: "auto", maxWidth: "27%", maxHeight: "34%", background: "#fff", border: "0.3mm solid #000", zIndex: 1100, pointerEvents: "none" }}
-              />
-            )}
-
-            {/* North symbol (maps have north at the top, like a normal map) */}
-            <div style={{ position: "absolute", right: "3mm", top: "2mm", zIndex: 1200, pointerEvents: "none" }}>
-              <NorthArrow color={CYAN} />
-            </div>
-
-            {/* Disclaimer */}
-            <div style={{ position: "absolute", left: "2mm", bottom: "1.5mm", zIndex: 1200, maxWidth: "62%", background: "rgba(255,255,255,0.9)", padding: "0.3mm 1mm", fontWeight: 700, fontSize: SHEET_FONT.fine, lineHeight: 1.25, pointerEvents: "none" }}>
-              {DISCLAIMER_TEXT}
-            </div>
+            <PlanOverlays latitude={printedLat} longitude={printedLng} summary={summary} insetImage={insetImage} />
           </div>
         </div>
 
@@ -186,7 +165,7 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
           </div>
 
           <div style={cell({ padding: "1mm" })}>
-            <PlotSketch boundaries={data.boundaries} dims={sideDims} />
+            <PlotSketch boundaries={data.boundaries} dims={sideDims} plotAngle={data.plot_angle ?? 0} />
           </div>
 
           <div style={cell({ borderTop: "0.3mm solid #000", padding: "2.5mm 3mm", boxSizing: "border-box", fontSize: SHEET_FONT.row, lineHeight: 1.3 })}>

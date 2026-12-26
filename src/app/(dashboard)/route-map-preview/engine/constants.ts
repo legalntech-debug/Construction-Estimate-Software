@@ -27,6 +27,11 @@ export const LABEL_YELLOW = "#ffd400";
 
 export const LEAFLET_VERSION = "1.9.4";
 export const SATELLITE_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+// Esri: which satellite tiles exist (tilemap), and the transparent layers with road names and place names that are drawn
+// over the satellite picture (like the hybrid view of Google Maps)
+export const SATELLITE_TILEMAP_URL = "https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tilemap";
+export const SATELLITE_ROAD_NAMES_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}";
+export const SATELLITE_PLACE_NAMES_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}";
 // Optional raster street basemap ("STREET MAP" mode). The public OpenStreetMap tile server needs no API key, but its
 // usage policy gives no guarantee for heavy or commercial traffic.
 export const STREET_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -47,8 +52,11 @@ export const DEFAULT_LANDMARK_HEIGHT_FT = 60;
 // Radius around a click that is searched for a road when the user picks the main road by hand
 export const PICK_ROAD_TOLERANCE_M = 60;
 // Zoom levels of the "close / normal / wide" view buttons of the editor, and the zoom a new map starts with
-export const VIEW_PRESETS = { close: 18, normal: 17, wide: 16 };
+export const VIEW_PRESETS = { close: 19, normal: 18, wide: 17 };
+// Zoom levels of the satellite view buttons (one level less: satellite pictures are not available at every zoom level)
+export const SATELLITE_PRESETS = { close: 18, normal: 17, wide: 16 };
 export const DEFAULT_MAP_ZOOM = VIEW_PRESETS.normal;
+export const DEFAULT_SATELLITE_ZOOM = SATELLITE_PRESETS.normal;
 
 export const EMPTY_DIMS: Boundaries = { east: "", west: "", north: "", south: "" };
 
@@ -67,7 +75,7 @@ export const SHEET_FONT = {
 };
 
 // Map overlay texts in px: boundary texts and the route distance share one size, road names are one step larger
-export const MAP_FONT_PX = { fine: 8, small: 9 };
+export const MAP_FONT_PX = { fine: 9, small: 10 };
 
 // Size (mm) of the two map boxes on the sheet. The editor shows the maps at exactly this size, so the part of the world
 // that is framed in the editor is the part that is printed.

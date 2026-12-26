@@ -113,7 +113,7 @@ const RouteMapForm: React.FC<RouteMapFormProps> = ({ onGenerate, onClear }) => {
         {/* Latitude & Longitude in 1 Single Combined Box */}
         <div>
           <label className="block text-slate-400 font-semibold mb-1">
-            GPS Coordinates (Latitude, Longitude - Ek hi box me paste karein)
+            GPS Coordinates (Latitude, Longitude - paste both in one box)
           </label>
           <input
             type="text"

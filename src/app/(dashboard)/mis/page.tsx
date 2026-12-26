@@ -1289,7 +1289,7 @@ export default function MISPage() {
             {!loading && hasMore && (
               <tr>
                 <td colSpan={9} className="text-center py-2 text-[11px] text-slate-400 font-medium normal-case">
-                  Showing {visibleRecords.length} of {filteredRecords.length} — scroll karein, baaki apne aap load hongi
+                  Showing {visibleRecords.length} of {filteredRecords.length} — scroll down, the rest loads automatically
                 </td>
               </tr>
             )}

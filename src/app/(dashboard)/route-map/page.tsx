@@ -18,7 +18,9 @@ import { supabase } from "@/lib/supabase";
 import { isRealRef, isNameAddressChangeMajor } from "@/lib/estimateRules";
 import type { Boundaries, LayoutData } from "../route-map-preview/engine/types";
 import { EMPTY_DIMS, RETURN_TO_FORM_FLAG, ROUTE_MAP_TYPE } from "../route-map-preview/engine/constants";
-import { ringCenter, sidesArea } from "../route-map-preview/engine/plotShape";
+import { legacyToCadObjects, linesToCadObjects } from "../route-map-preview/engine/cad";
+import type { CadObject } from "../route-map-preview/engine/cad";
+import { ringAngleDeg, ringCenter, sidesArea } from "../route-map-preview/engine/plotShape";
 import { BOUNDARY_ROWS, CLIENT_FIELDS_PREF_KEY, HISTORY_ACTION_TYPE, LAYOUT_KEYS, ROUTE_MAP_STORAGE_KEYS } from "./formConstants";
 import { clearSavedRouteMap, isValidLatitude, isValidLongitude, sanitizeCoordinate } from "./formHelpers";
 import { useLocationPlan } from "./hooks/useLocationPlan";
@@ -50,6 +52,8 @@ export default function RouteMapInputPage() {
   const [plotAreaManual, setPlotAreaManual] = useState(false);
   // Changing the key starts the photo uploader again (after "Clear Data")
   const [uploaderKey, setUploaderKey] = useState(0);
+  // Khasra image (kept in this tab): the editor shows it on the location plan, like the sheet does
+  const [insetImage, setInsetImage] = useState<string | null>(null);
   const [feeMode, setFeeMode] = useState("AUTO");
   const [manualFee, setManualFee] = useState<number>(0);
   const [registeredFee, setRegisteredFee] = useState<number>(0);
@@ -121,6 +125,21 @@ export default function RouteMapInputPage() {
       LAYOUT_KEYS.forEach((k) => {
         if (parsed[k] !== undefined) restoredLayout[k] = parsed[k];
       });
+      // Landmarks and names written in older records become drawn objects, so they can be adjusted like everything else
+      const legacyLandmarks = Array.isArray(parsed.landmarks) ? parsed.landmarks : [];
+      const legacyTexts = Array.isArray(parsed.map_texts) ? parsed.map_texts : [];
+      if (legacyLandmarks.length > 0 || legacyTexts.length > 0) {
+        restoredLayout.cad_objects = [
+          ...((restoredLayout.cad_objects as CadObject[] | undefined) || []),
+          ...legacyToCadObjects(legacyLandmarks, legacyTexts, typeof parsed.plot_angle === "number" ? parsed.plot_angle : 0),
+        ];
+        delete restoredLayout.landmarks;
+        delete restoredLayout.map_texts;
+      }
+      // Lines drawn before the CAD tools existed become polylines
+      if (!restoredLayout.cad_objects && Array.isArray(parsed.manual_lines) && parsed.manual_lines.length > 0) {
+        restoredLayout.cad_objects = linesToCadObjects(parsed.manual_lines);
+      }
       setLayout(restoredLayout as LayoutData);
       setSelectedClientName(parsed.client_name || parsed.selected_client_name || "");
       setRepresentative(parsed.representative || "");
@@ -335,6 +354,8 @@ export default function RouteMapInputPage() {
       ...keepStamp,
       landmarks: finalLandmarks,
       plot_ring: plan.plotRing,
+      // Turn of the plot: the plot sketch shows where north is from it
+      plot_angle: plan.manualRing ? ringAngleDeg(plan.manualRing) : plan.plotAngle,
       site_adjusted: plan.manualRing ? ringCenter(plan.manualRing) : null,
       ref_no: finalRefNo,
       // Detach from the old record when this is a new route map (major name/address change)
@@ -517,9 +538,9 @@ export default function RouteMapInputPage() {
 
       {/* Location plan: the two maps, checked and fixed here; the final view only shows the result */}
       {isGeoFilled && plan.valid && plan.site && (
-        <LocationPlanEditor plan={plan} layout={layout} setLayout={setLayout} boundaries={boundaries} sideDims={sideDims} plotArea={plotArea} />
+        <LocationPlanEditor plan={plan} layout={layout} setLayout={setLayout} boundaries={boundaries} sideDims={sideDims} plotArea={plotArea} insetImage={insetImage} />
       )}
-      <PhotoUploader key={uploaderKey} />
+      <PhotoUploader key={uploaderKey} onInsetChange={setInsetImage} />
 
       {/* Action Buttons */}
       <div className="flex flex-col sm:flex-row gap-4 border-t border-black pt-4 mt-4">

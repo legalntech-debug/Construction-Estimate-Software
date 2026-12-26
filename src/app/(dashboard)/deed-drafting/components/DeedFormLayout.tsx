@@ -492,7 +492,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
         .save();
     } catch (err) {
       
-      alert("Direct PDF download me dikkat aayi. Print window khol rahe hain — wahan 'Save as PDF' select karein.");
+      alert("Direct PDF download failed. Opening the print window - choose 'Save as PDF' there.");
       handleDownloadPdf();
     } finally {
       if (iframe && iframe.parentNode) iframe.parentNode.removeChild(iframe);
@@ -1014,7 +1014,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       alert(`✅ Paid from wallet.\nRef No: ${newUniqueRefNo}`);
     } else {
       alert(`✅ Payment Successful!\nPayment ID: ${response.razorpay_payment_id}\nRef No: ${newUniqueRefNo}`);
-      if (!serviceOk) alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
+      if (!serviceOk) alert("Payment was successful but the record could not be saved. Please contact support.");
     }
     return true;
   };
@@ -1079,7 +1079,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
             await finalizeDeedPayment(response, ctx, false);
           } catch (dbErr) {
             
-            alert("Payment ho gayi lekin record save nahi hua. Please contact support.");
+            alert("Payment was successful but the record could not be saved. Please contact support.");
           }
           abort();
         },
@@ -1088,7 +1088,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
           ondismiss: function () {
             
             abort();
-            alert("❌ Payment cancel kar diya gaya.\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.");
+            alert("❌ Payment was cancelled.\n✅ Your form data is safe - you can try again.");
           }
         },
 
@@ -1108,7 +1108,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
       paymentObject.on('payment.failed', function (response: any) {
         
         abort();
-        alert(`❌ Payment failed: ${response.error.description || 'Unknown error'}\n✅ Aapka form data safe hai — aap dobara try kar sakte hain.`);
+        alert(`❌ Payment failed: ${response.error.description || 'Unknown error'}\n✅ Your form data is safe - you can try again.`);
       });
     } catch (err) {
       
@@ -1266,7 +1266,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                 <h2 className="text-lg font-bold">{isViewOnly ? "Draft Preview (View Only)" : "Draft Available"}</h2>
                 <p className="text-xs text-blue-200">
                   {isViewOnly
-                    ? "Admin preview — koi record / MIS entry save nahi hui"
+                    ? "Admin preview - no record / MIS entry was saved"
                     : `Ref No: ${currentRefNo}`}
                 </p>
               </div>
@@ -1277,7 +1277,7 @@ export default function DeedFormLayout({ initialData }: DeedFormLayoutProps) {
                   disabled={isPdfDownloading}
                   className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white px-4 py-2 rounded-lg font-bold text-sm shadow transition flex items-center gap-2 cursor-pointer"
                 >
-                  {isPdfDownloading ? "⏳ PDF ban rahi hai..." : "📥 Download PDF"}
+                  {isPdfDownloading ? "⏳ Creating PDF..." : "📥 Download PDF"}
                 </button>
                 <button
                   type="button"

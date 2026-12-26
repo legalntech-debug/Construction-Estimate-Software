@@ -2,7 +2,7 @@
 
 import { TrendingUp, TrendingDown, IndianRupee, Users, Package, Activity } from 'lucide-react';
 
-export default function KpiCards({ data, previousPeriodData, totalUsers }: any) {
+export default function KpiCards({ data, previousPeriodData, totalUsers, isAdmin }: any) {
   const totalRevenue = data.reduce((s: number, r: any) => s + Number(r.user_payment || 0), 0);
   const totalBusiness = data.reduce((s: number, r: any) => s + Number(r.fee_standard || 0), 0);
   const totalEntries = data.length;
@@ -33,7 +33,20 @@ export default function KpiCards({ data, previousPeriodData, totalUsers }: any) 
     : 0;
   const isUp = revenueChange >= 0;
 
-  const cards = [
+  // Admin: platform revenue split by how the money arrived (rows are already converted by toAdminChartRows)
+  const rzpRevenue = data.reduce((s: number, r: any) => s + Number(r.rzp_amount || 0), 0);
+  const walletRevenue = data.reduce((s: number, r: any) => s + Number(r.wallet_amount || 0), 0);
+  const rzpCount = data.filter((r: any) => Number(r.rzp_amount || 0) > 0).length;
+  const walletCount = data.filter((r: any) => Number(r.wallet_amount || 0) > 0).length;
+
+  const adminCards = [
+    { label: 'Total Revenue', value: `₹${totalRevenue.toLocaleString('en-IN')}`, sub: 'Razorpay + wallet usage', icon: IndianRupee, color: 'blue', trend: revenueChange, showTrend: true },
+    { label: 'Via Razorpay', value: `₹${rzpRevenue.toLocaleString('en-IN')}`, sub: `${rzpCount} direct payments`, icon: Package, color: 'indigo' },
+    { label: 'Via Wallet', value: `₹${walletRevenue.toLocaleString('en-IN')}`, sub: `${walletCount} wallet deductions`, icon: Activity, color: 'emerald' },
+    { label: 'Active Clients', value: activeClientCount, sub: totalUsers ? 'Total registered users' : 'Unique clients', icon: Users, color: 'amber' },
+  ];
+
+  const userCards = [
     {
       label: 'Net Revenue',
       value: `₹${totalRevenue.toLocaleString('en-IN')}`,
@@ -65,6 +78,7 @@ export default function KpiCards({ data, previousPeriodData, totalUsers }: any) 
       color: 'amber',
     },
   ];
+  const cards: any[] = isAdmin ? adminCards : userCards;
 
   const colorMap: any = {
     blue: { bg: 'bg-blue-50', icon: 'text-blue-600', border: 'border-blue-100' },

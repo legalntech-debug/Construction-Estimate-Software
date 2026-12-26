@@ -10,6 +10,9 @@ import ApprovalNotificationBell from './components/ApprovalNotificationBell';
 import { useRechargeAlerts } from './lib/useRechargeAlerts';
 import { syncWalletBalance } from '@/lib/walletBalance';
 import { BarChart3, LayoutDashboard, Send } from 'lucide-react';
+import { platformRevenueOf } from './lib/platformRevenue';
+import { loadAdminRevenueRows } from './lib/adminRevenueRows';
+import { swr } from '@/lib/dataCache';
 
 // ✅ Analytics Components
 
@@ -32,7 +35,7 @@ const FyComparisonChart = lazy(() => import('./components/FyComparisonChart'));
 // Only the required columns are selected - heavy columns (form_snapshot etc.) are skipped.
 // If a column is missing in the DB, the query automatically falls back to select('*').
 const MIS_COLS = 'id, ref_no, customer_name, client_name, representative, case_type, fee_standard, user_payment, status, created_date, user_id';
-const EST_COLS = 'id, ref_no, customer_name, client_name, representative, estimate_type, fee_standard, user_payment, status, created_at, user_id';
+const EST_COLS = 'id, ref_no, customer_name, client_name, representative, estimate_type, fee_standard, user_payment, amount, total_amount, payment_status, razorpay_payment_id, status, created_at, user_id';
 const SVC_COLS = 'id, ref_no, customer_name, client_name, representative, case_type, deed_type, fee_standard, gateway_fee, user_payment, user_service_fee, status, payment_status, created_at, user_id, state_name, city_district, razorpay_payment_id';
 
 // A column that does not exist in the DB is dropped from the list and the query is retried
@@ -65,7 +68,7 @@ async function queryWithFallback(table: string, cols: string, build: (q: any) =>
 const PAGE_SIZE = 100;
 
 // Instant load: the previous data is kept in sessionStorage (per user); fresh data arrives in the background
-const CACHE_PREFIX = 'dash_cache_v1_';
+const CACHE_PREFIX = 'dash_cache_v2_';
 const clearDashCache = () => {
   try {
     Object.keys(sessionStorage).filter((k) => k.startsWith(CACHE_PREFIX)).forEach((k) => sessionStorage.removeItem(k));
@@ -142,10 +145,7 @@ const TxnRow = memo(function TxnRow({ est, onHistory }: { est: any; onHistory: (
       <td className="p-3 uppercase text-center">
         <div className="font-extrabold text-slate-800">{cleanCustomerName.replace(/[,.]\s*$/, '')}</div>
       </td>
-      <td className="p-3 font-bold text-slate-700 uppercase text-center truncate">{est.client_name || '-'}</td>
-      <td className="p-3 font-semibold text-slate-600 uppercase text-center truncate">{est.representative || '-'}</td>
       <td className="p-3 font-black text-slate-900 uppercase text-center whitespace-nowrap">{est.case_type || 'NEW CONSTRUCTION'}</td>
-      <td className="p-3 font-bold text-slate-800 text-center whitespace-nowrap">₹{Number(est.fee_standard || 0).toLocaleString()}</td>
       <td className="p-3 text-center">
         <span className={`px-2 py-1 rounded text-[10px] font-black uppercase tracking-wider ${
           isPaid ? 'bg-emerald-100 text-emerald-600'
@@ -352,6 +352,7 @@ export default function DashboardPage() {
           case_type: item.case_type || 'NEW CONSTRUCTION',
           fee_standard: Number(item.fee_standard || 0),
           user_payment: Number(item.user_payment || 0),
+          _rev: null,
           status: (item.status || 'PENDING').toUpperCase(),
           created_date: item.created_date || new Date().toISOString(),
           state: profileStateMap.get(item.user_id) || 'Unknown',
@@ -372,6 +373,7 @@ export default function DashboardPage() {
             case_type: item.estimate_type || item.case_type || 'NEW CONSTRUCTION',
             fee_standard: Number(item.fee_standard || 0),
             user_payment: Number(item.user_payment || 0),
+            _rev: isAdmin ? platformRevenueOf('estimate', item) : null,
             status: (item.status || 'PENDING').toUpperCase(),
             created_date: item.created_at || new Date().toISOString(),
             state: profileStateMap.get(item.user_id) || 'Unknown',
@@ -408,6 +410,7 @@ export default function DashboardPage() {
             gateway_fee: Number(item.gateway_fee || 0),
             user_payment: Number(item.user_payment || 0),
             user_service_fee: Number(item.user_service_fee || 0),
+            _rev: isAdmin ? platformRevenueOf('service', item) : null,
             status: (item.status || 'PENDING').toUpperCase(),
             payment_status: (item.payment_status || 'pending').toUpperCase(),
             created_date: item.created_at || new Date().toISOString(),
@@ -591,6 +594,7 @@ export default function DashboardPage() {
   // Dedupe (memoized - does not re-run on every render)
   const deduplicatedList = useMemo(() => {
     const seen: Record<string, any> = {};
+    const revByKey: Record<string, any> = {};
     const priority = { mis_records: 3, estimates: 2, service_records: 1 };
     estimateList.forEach((item) => {
       const key = item.ref_no || `${item.source_table}-${item.id}`;
@@ -599,8 +603,10 @@ export default function DashboardPage() {
         ? (priority[seen[key].source_table as keyof typeof priority] || 0)
         : -1;
       if (!seen[key] || currentPriority > existingPriority) seen[key] = item;
+      if (item._rev) revByKey[key] = item._rev;
     });
-    return Object.values(seen);
+    // The kept row may be the MIS copy, which has no payment info: give it the revenue of its estimate / service twin.
+    return Object.entries(seen).map(([k, v]) => (revByKey[k] && !v._rev ? { ...v, _rev: revByKey[k] } : v));
   }, [estimateList]);
 
   const { totalValue, receivedAmount, pendingAmount } = useMemo(() => {
@@ -630,6 +636,36 @@ export default function DashboardPage() {
       return true;
     });
   }, [deduplicatedList, analyticsFY, analyticsMonth, analyticsState, analyticsProduct]);
+
+  // ---- Admin: real platform revenue (Razorpay + wallet), identical to the Admin Dashboard page ----
+  const [adminRevRows, setAdminRevRows] = useState<any[]>([]);
+  const [adminRevLoading, setAdminRevLoading] = useState(false);
+  useEffect(() => {
+    if (!userData.isAdmin) return;
+    let alive = true;
+    setAdminRevLoading(true);
+    swr('dash:admin-revenue:v1', () => loadAdminRevenueRows(supabase), (rows) => { if (alive) { setAdminRevRows(rows); } })
+      .catch((e) => console.error('Admin revenue load failed', e))
+      .finally(() => { if (alive) setAdminRevLoading(false); });
+    return () => { alive = false; };
+  }, [userData.isAdmin]);
+
+  const filteredAdminRevRows = useMemo(() => adminRevRows.filter((row: any) => {
+    const d = new Date(row.created_date);
+    const rowMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const rowFY = m >= 4 ? `FY${y}-${String(y + 1).slice(-2)}` : `FY${y - 1}-${String(y).slice(-2)}`;
+    if (analyticsFY !== 'ALL' && rowFY !== analyticsFY) return false;
+    if (analyticsMonth !== 'ALL' && rowMonth !== analyticsMonth) return false;
+    if (analyticsState !== 'ALL' && (row.state || 'Unknown') !== analyticsState) return false;
+    if (analyticsProduct !== 'ALL' && (row.case_type || 'NEW CONSTRUCTION') !== analyticsProduct) return false;
+    return true;
+  }), [adminRevRows, analyticsFY, analyticsMonth, analyticsState, analyticsProduct]);
+
+  // Admin sees platform revenue; a normal user sees the fees of their own cases
+  const chartData = userData.isAdmin ? filteredAdminRevRows : filteredAnalyticsData;
+  const chartHistory = userData.isAdmin ? adminRevRows : deduplicatedList;
 
   const filteredList = useMemo(() => deduplicatedList.filter((item) => {
     const currentStatus = (item.status || 'PENDING').toUpperCase();
@@ -1019,7 +1055,7 @@ export default function DashboardPage() {
                 />
               )}
 
-              {showInsights && !dataLoading && <AdminInsights rows={deduplicatedList} isAdmin={!!userData.isAdmin} onClose={() => setShowInsights(false)} />}
+              {showInsights && !dataLoading && !(userData.isAdmin && adminRevLoading && !adminRevRows.length) && <AdminInsights rows={userData.isAdmin ? adminRevRows : deduplicatedList} isAdmin={!!userData.isAdmin} onClose={() => setShowInsights(false)} />}
 
               {/* Simple summary table + filter options (all in one place, less space) */}
               <div className="shrink-0 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -1069,7 +1105,7 @@ export default function DashboardPage() {
               </div>
 
               <div className="flex-1 min-h-[320px] overflow-auto bg-white rounded-2xl shadow-sm border border-slate-200">
-                <table className="w-full text-left border-collapse table-fixed min-w-[1250px]">
+                <table className="w-full text-left border-collapse table-fixed min-w-[900px]">
                   <thead className="sticky top-0 z-10">
                     <tr className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white text-xs uppercase tracking-wider text-center select-none">
                       <th style={{ width: `${refWidth}px` }} className="p-2 text-center relative group">
@@ -1081,21 +1117,7 @@ export default function DashboardPage() {
                       </th>
                       <th className="p-3 font-semibold w-24 text-center">DATE</th>
                       <th className="p-3 font-semibold w-52 text-center">CUSTOMER NAME</th>
-                      <th style={{ width: `${clientWidth}px` }} className="p-2 text-center relative group">
-                        <div className="flex flex-col gap-1 items-center">
-                          <span className="px-1 text-[10px] font-bold text-slate-300">CLIENT</span>
-                          <input type="text" placeholder="Filter..." value={clientSearch} onChange={(e) => setClientSearch(e.target.value)} className="w-full px-2 py-1 text-xs rounded border border-slate-700 bg-slate-800 text-white text-center focus:outline-none focus:border-blue-400 font-normal placeholder:text-slate-500" />
-                        </div>
-                        <div onMouseDown={handleClientMouseDown} className="absolute right-0 top-0 bottom-0 w-1.5 bg-transparent group-hover:bg-blue-500 cursor-col-resize transition-colors z-10" />
-                      </th>
-                      <th className="p-2 w-48 text-center">
-                        <div className="flex flex-col gap-1 items-center">
-                          <span className="px-1 text-[10px] font-bold text-slate-300">REPRESENTATIVE</span>
-                          <input type="text" placeholder="Filter..." value={representativeSearch} onChange={(e) => setRepresentativeSearch(e.target.value)} className="w-full px-2 py-1 text-xs rounded border border-slate-700 bg-slate-800 text-white text-center focus:outline-none focus:border-blue-400 font-normal placeholder:text-slate-500" />
-                        </div>
-                      </th>
                       <th className="p-3 font-semibold w-48 text-center">CASE TYPE</th>
-                      <th className="p-3 font-semibold w-28 text-center">FEE STANDARD</th>
                       <th className="p-3 font-semibold w-28 text-center">STATUS</th>
                       <th className="p-3 font-semibold w-36 text-center">TRANSACTION</th>
                     </tr>
@@ -1103,14 +1125,14 @@ export default function DashboardPage() {
                   <tbody>
                     {dataLoading && Array.from({ length: 6 }).map((_, i) => (
                       <tr key={`sk-${i}`} className="border-t">
-                        <td colSpan={9} className="p-3"><div className="h-4 bg-slate-100 rounded animate-pulse" /></td>
+                        <td colSpan={6} className="p-3"><div className="h-4 bg-slate-100 rounded animate-pulse" /></td>
                       </tr>
                     ))}
                     {!dataLoading && visibleRows.map((est) => (
                       <TxnRow key={`${est.source_table}-${est.id || est.ref_no}`} est={est} onHistory={openHistory} />
                     ))}
                     {!dataLoading && filteredList.length === 0 && (
-                      <tr><td colSpan={9} className="p-6 text-center text-xs text-slate-400 font-bold uppercase">No records found</td></tr>
+                      <tr><td colSpan={6} className="p-6 text-center text-xs text-slate-400 font-bold uppercase">No records found</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -1120,7 +1142,7 @@ export default function DashboardPage() {
                       onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
                       className="bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold px-4 py-2 rounded-lg uppercase tracking-wide cursor-pointer"
                     >
-                      Show more ({filteredList.length - visibleCount} baaki)
+                      Show more ({filteredList.length - visibleCount} remaining)
                     </button>
                   </div>
                 )}
@@ -1148,22 +1170,23 @@ export default function DashboardPage() {
 
               {/* KPI Cards */}
               <KpiCards
-                data={filteredAnalyticsData}
-                previousPeriodData={deduplicatedList}
+                isAdmin={!!userData.isAdmin}
+                data={chartData}
+                previousPeriodData={chartHistory}
                 totalUsers={totalRegisteredUsers}
               />
 
               {/* Sales Trend */}
-              <SalesTrendChart data={filteredAnalyticsData} />
+              <SalesTrendChart data={chartData} isAdmin={!!userData.isAdmin} />
 
               {/* 2 Column Grid — State + Product */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <StateWiseHeatmap data={filteredAnalyticsData} />
-                <ProductWiseBreakdown data={filteredAnalyticsData} />
+                <StateWiseHeatmap data={chartData} />
+                <ProductWiseBreakdown data={chartData} />
               </div>
 
               {/* FY Comparison */}
-              <FyComparisonChart data={filteredAnalyticsData} />
+              <FyComparisonChart data={chartData} />
             </div>
           )}
         </div>

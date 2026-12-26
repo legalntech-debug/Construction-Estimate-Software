@@ -457,22 +457,38 @@ interface SetbackType {
 }
 
 /** v13: number input jisme poora number delete karke naya number type kar sakte hain (khali hone par 10 / 0 par wapas nahi jaata). */
-function BufferedNumberInput({ value, onCommit, className }: { value: number; onCommit: (n: number) => void; className?: string }) {
+function BufferedNumberInput({ value, onCommit, className, readOnly }: { value: number; onCommit: (n: number) => void; className?: string; readOnly?: boolean }) {
   const [text, setText] = React.useState<string>(String(value ?? ""));
   const focused = React.useRef(false);
+  const timer = React.useRef<any>(null);
+  const pending = React.useRef<number | null>(null);
+  const latest = React.useRef(onCommit);
+  latest.current = onCommit;
   React.useEffect(() => { if (!focused.current) setText(String(value ?? "")); }, [value]);
+  const flush = () => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    if (pending.current !== null) { const n = pending.current; pending.current = null; latest.current(n); }
+  };
+  React.useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  // v8: typing smooth - text turant local state me; parent (poora page + plan) tab update hota hai jab 350 ms typing ruke ya field chhode
   return (
     <input
       type="number"
       inputMode="decimal"
       value={text}
+      readOnly={readOnly}
       onFocus={() => { focused.current = true; }}
-      onBlur={() => { focused.current = false; const n = Number(text); if (!text || !(n > 0)) setText(String(value ?? "")); }}
+      onBlur={() => { focused.current = false; flush(); const n = Number(text); if (!text || !(n > 0)) setText(String(value ?? "")); }}
+      onKeyDown={(e) => { if (e.key === "Enter") flush(); }}
       onChange={(e) => {
         const t = e.target.value;
         setText(t);
         const n = Number(t);
-        if (t !== "" && n > 0) onCommit(n);
+        if (t !== "" && n > 0) {
+          pending.current = n;
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(flush, 350);
+        }
       }}
       className={className}
     />
@@ -1076,9 +1092,9 @@ export default function FloorManagerSection({
         <div className="mt-1 space-y-1 text-left">
           <select value={mode} onChange={(e) => ls.setMode(floor, e.target.value as "PLOT" | "RECT" | "L")}
             className="w-full border-2 border-indigo-700 bg-white text-[9px] font-black p-1">
-            <option value="PLOT">FLOOR SHAPE: POORA PLOT (L)</option>
+            <option value="PLOT">FLOOR SHAPE: FULL PLOT (L)</option>
             <option value="RECT">FLOOR SHAPE: RECTANGLE</option>
-            <option value="L">FLOOR SHAPE: APNA L-SHAPE</option>
+            <option value="L">FLOOR SHAPE: OWN L-SHAPE</option>
           </select>
           {mode === "L" && (
             <div className="grid grid-cols-2 gap-1">
@@ -1199,11 +1215,10 @@ export default function FloorManagerSection({
 
               <div>
                 <label className="text-[9px] font-black block mb-0.5">BUILT-UP AREA (SQ.FT)</label>
-                <input
-                  type="number"
+                <BufferedNumberInput
                   value={data.area || Number((currentWidth * currentLength).toFixed(2))}
-                  readOnly={shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L"}
-                  onChange={(e) => updateFloorAreaDirect(floor, Number(e.target.value) || 0)}
+                  readOnly={!!(shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L")}
+                  onCommit={(n) => updateFloorAreaDirect(floor, n)}
                   className="w-full border-2 border-black p-1.5 text-center font-black text-xs bg-white"
                 />
                 {renderRectBtn(floor)}
@@ -1355,11 +1370,10 @@ export default function FloorManagerSection({
 
                     <td className="border-r border-black p-2.5 text-center">
                       <div className="flex items-center justify-center gap-1">
-                        <input
-                          type="number"
-                          value={data.area || totalFloorBuiltUp || ""}
-                          readOnly={shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L"}
-                  onChange={(e) => updateFloorAreaDirect(floor, Number(e.target.value) || 0)}
+                        <BufferedNumberInput
+                          value={Number(data.area || totalFloorBuiltUp || 0)}
+                          readOnly={!!(shapeRect?.lShape?.enabled(floor) && shapeRect.lShape.mode(floor) === "L")}
+                          onCommit={(n) => updateFloorAreaDirect(floor, n)}
                           className="w-24 border-2 border-black p-1.5 text-center font-black text-xs bg-white"
                         />
                         <span className="text-[10px] font-black">SQ.FT</span>

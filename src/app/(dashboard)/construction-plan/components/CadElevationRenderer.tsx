@@ -1,4 +1,5 @@
 import React from "react";
+import { useDimsVisible } from "./dimVisibility";
 import { formatDim, renderTopWidthDim, renderHeightDim } from "./CadDimUtils";
 import { DrawingDefs, GroundLine, LevelMarkers, PlinthDim, levelTagsFrom, INK, GREY, FS } from "./CadDrawKit";
 import { ElevationModel, ElevOpening, Levels } from "../engine/sectionEngine";
@@ -20,6 +21,7 @@ interface Props {
  * (so editing the plan or planning settings redraws the elevation). Pure line-work: no background fills.
  */
 export default function CadElevationRenderer({ model, levels, scale, x0, measurementUnit, showLevels = true }: Props) {
+  useDimsVisible();   // v8: dimensions ON / OFF par re-render
   const X = (a: number) => x0 + a * scale;
   const Y = (z: number) => -z * scale;
   const rect = (a0: number, a1: number, z0: number, z1: number) => ({

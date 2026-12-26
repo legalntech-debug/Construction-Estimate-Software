@@ -250,3 +250,29 @@ export const simplifyRing = (ring: LatLng[], toleranceM = 0.4): LatLng[] => {
   }
   return out;
 };
+
+// Turns a ring clockwise by angleDeg around its own centre
+export const rotateRing = (ring: LatLng[], angleDeg: number): LatLng[] => {
+  const c = ringCenter(ring);
+  const proj = project(c);
+  return ring.map((p) => {
+    const [x, y] = proj(p);
+    const [e, n] = rotateOffset(x, y, angleDeg);
+    return offsetLatLng(c, e, n);
+  });
+};
+
+// Turn (degrees, clockwise, between -180 and 180) of an outline: how far its first side (the north side of a plot built
+// by quadRing) is turned from running exactly west to east
+export const ringAngleDeg = (ring: LatLng[]): number => {
+  if (ring.length < 2) return 0;
+  const a = ring[0];
+  const b = ring[1];
+  const north = (b.lat - a.lat) * METERS_PER_DEGREE_LAT;
+  const east = (b.lng - a.lng) * METERS_PER_DEGREE_LAT * Math.cos((a.lat * Math.PI) / 180);
+  const bearing = (Math.atan2(east, north) * 180) / Math.PI;
+  let turn = bearing - 90;
+  while (turn > 180) turn -= 360;
+  while (turn <= -180) turn += 360;
+  return turn;
+};

@@ -61,7 +61,7 @@ export default function Section5Actions({
             name="submitMode"
             value="view"
             disabled={isGenerating}
-            title="Draft sirf dekho / print karo — service_records ya mis_records me entry nahi hogi"
+            title="View / print the draft only - no entry will be made in service_records or mis_records"
             className="flex-1 sm:flex-none px-4 sm:px-6 py-3 sm:py-2.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl transition shadow-md disabled:opacity-50 flex items-center justify-center gap-2 uppercase tracking-wider text-center cursor-pointer"
           >
             👁️ View / Print Only (No Save)

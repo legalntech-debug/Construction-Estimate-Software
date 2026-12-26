@@ -466,7 +466,7 @@ export default function ReopenOldCase() {
           .in("status", ["PENDING", "APPROVED"])
           .limit(1);
         if (rf && rf.length > 0) {
-          alert(`Is case (${refNo}) par refund request ${rf[0].status === "APPROVED" ? "approve ho chuki hai" : "pending hai"}, isliye ise reopen nahi kiya ja sakta.`);
+          alert(`A refund request for this case (${refNo}) is ${rf[0].status === "APPROVED" ? "already approved" : "pending"}, so it cannot be reopened.`);
           return;
         }
       }
@@ -477,7 +477,7 @@ export default function ReopenOldCase() {
       const inputSnap = await loadCaseInput((full as any).ref_no);
       handleReopen(inputSnap ? { ...full, _input_snapshot: inputSnap } : full);
     } catch (e: any) {
-      alert("Case load nahi ho paya: " + (e?.message || e));
+      alert("Could not load the case: " + (e?.message || e));
     } finally {
       setOpeningUid(null);
     }
@@ -685,7 +685,7 @@ export default function ReopenOldCase() {
             {!loading && hasMore && (
               <tr>
                 <td colSpan={8} className="py-2 text-center text-[11px] text-slate-400 font-medium normal-case">
-                  Showing {visibleCases.length} of {filteredCases.length} — scroll karein, baaki apne aap load hongi
+                  Showing {visibleCases.length} of {filteredCases.length} — scroll down, the rest loads automatically
                 </td>
               </tr>
             )}

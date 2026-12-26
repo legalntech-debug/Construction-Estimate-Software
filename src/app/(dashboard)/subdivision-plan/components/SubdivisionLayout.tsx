@@ -258,7 +258,7 @@ export default function SubdivisionLayout({
     if (m) commit(m);
     else
       alert(
-        "Ye do pieces jud nahi sakte (adjacent nahi hain ya union simple shape nahi banata)."
+        "These two pieces cannot be merged (they are not adjacent, or the union is not a simple shape)."
       );
   };
   const neighbours = selected
@@ -576,15 +576,15 @@ export default function SubdivisionLayout({
             {tool === "CUT" && (
               <div className="text-slate-600 normal-case mb-2">
                 {cutStart
-                  ? "Line ka doosra point click karo."
-                  : "Line ka pehla point click karo. Line poore piece ke aar-paar kategi."}
+                  ? "Click the second point of the line."
+                  : "Click the first point of the line. The line will cut across the whole piece."}
               </div>
             )}
 
             <div className={`border border-black p-2 space-y-3 ${needSel ? "opacity-50" : ""}`}>
               <div className="font-bold">
                 {needSel
-                  ? "PEHLE KOI PIECE SELECT KARO ↑"
+                  ? "SELECT A PIECE FIRST ↑"
                   : `SELECTED: ${selected!.label} (${fmt(selected!.bbox.w)} x ${fmt(selected!.bbox.h)})`}
               </div>
 

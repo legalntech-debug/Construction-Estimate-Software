@@ -3,13 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  Activity, BarChart3, Crown, FileText, IndianRupee, Inbox, LayoutDashboard, PieChart, RefreshCw,
-  ScrollText, Tag, Undo2, Users, Wallet, Wrench, Zap,
+  Activity, BarChart3, Crown, FileText, IndianRupee, LayoutDashboard, PieChart, RefreshCw,
+  ScrollText, Tag, Undo2, Users, Wallet,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import RazorpayRevenueChart from '@/app/components/RazorpayRevenueChart';
 import PushNotificationManager from '@/components/PushNotificationManager';
 import { notifyUserPush, rechargeApprovedText } from '@/lib/pushNotify';
+import { cacheGet, cacheSet, withRetry } from '@/lib/dataCache';
 
 import {
   EXCLUDED_ADMIN_USER_ID, FINANCE_RULES_VERSION, loadFinanceContext, isRefundedRef, buildRevenueTxns, fetchAll, fetchRevenueSources, inr, inr0, istMonthKey,
@@ -36,15 +37,33 @@ import ProfitOverview from './components/ProfitOverview';
 import SystemHealthPanel, { type DataSourceStatus, type HealthStats } from './components/SystemHealthPanel';
 import UserEstimatesModal from './components/UserEstimatesModal';
 import WalletOverviewPanel, { RechargeRequestsTable } from './components/WalletOverviewPanel';
-import { Badge, Btn, Card, EmptyState, Skeleton, Stat, tdCls, thCls, useToast } from './components/ui';
+import { Badge, Btn, Card, EmptyState, Segmented, Skeleton, Stat, tdCls, thCls, useToast } from './components/ui';
 
 /* ============================================================
    Navigation
    ============================================================ */
 
 type TabKey =
-  | 'overview' | 'revenue' | 'wallet' | 'recharges' | 'refunds' | 'caseRefunds' | 'profit' | 'gst' | 'razorpay'
-  | 'users' | 'premium' | 'tools' | 'health' | 'audit' | 'reports' | 'pricing';
+  | 'overview' | 'revenue' | 'wallet' | 'refunds' | 'profit' | 'gst'
+  | 'users' | 'premium' | 'health' | 'audit' | 'reports' | 'pricing';
+
+/** Features that used to be separate tabs now live as views inside one tab. Old links / bookmarks (#recharges, #razorpay ...) still work. */
+const TAB_ALIAS: Record<string, { tab: TabKey; sub?: string }> = {
+  recharges: { tab: 'wallet', sub: 'requests' },
+  razorpay: { tab: 'revenue', sub: 'razorpay' },
+  caseRefunds: { tab: 'refunds', sub: 'case' },
+  tools: { tab: 'users', sub: 'approvals' },
+};
+
+const SUBVIEWS: Partial<Record<TabKey, { key: string; label: string }[]>> = {
+  revenue: [{ key: 'all', label: 'All revenue' }, { key: 'razorpay', label: 'Razorpay' }],
+  wallet: [{ key: 'balances', label: 'Wallets' }, { key: 'requests', label: 'Recharge requests' }],
+  refunds: [{ key: 'wallet', label: 'Wallet refunds' }, { key: 'case', label: 'Case refunds' }],
+  users: [
+    { key: 'list', label: 'Users' }, { key: 'approvals', label: 'Approvals & new user' },
+    { key: 'dormant', label: 'Dormant' }, { key: 'broadcast', label: 'Broadcast & push' },
+  ],
+};
 
 const NAV: { group: string; items: { key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] }[] = [
   { group: 'Dashboard', items: [{ key: 'overview', label: 'Overview', icon: LayoutDashboard }] },
@@ -52,13 +71,10 @@ const NAV: { group: string; items: { key: TabKey; label: string; icon: React.Com
     group: 'Finance',
     items: [
       { key: 'revenue', label: 'Revenue', icon: IndianRupee },
-      { key: 'wallet', label: 'Wallets', icon: Wallet },
-      { key: 'recharges', label: 'Recharge requests', icon: Inbox },
-      { key: 'refunds', label: 'Refund requests', icon: Undo2 },
-      { key: 'caseRefunds', label: 'Case refunds', icon: Undo2 },
+      { key: 'wallet', label: 'Wallets & recharges', icon: Wallet },
+      { key: 'refunds', label: 'Refunds', icon: Undo2 },
       { key: 'profit', label: 'Profit sharing', icon: PieChart },
       { key: 'gst', label: 'GST & invoices', icon: FileText },
-      { key: 'razorpay', label: 'Razorpay', icon: Zap },
     ],
   },
   {
@@ -66,7 +82,6 @@ const NAV: { group: string; items: { key: TabKey; label: string; icon: React.Com
     items: [
       { key: 'users', label: 'Users & access', icon: Users },
       { key: 'premium', label: 'Premium billing', icon: Crown },
-      { key: 'tools', label: 'Admin tools', icon: Wrench },
     ],
   },
   {
@@ -122,6 +137,7 @@ export default function AdminDashboardPage(props: {
   const [searchParamsData, setSearchParamsData] = useState<{ filter?: string; inactiveDays?: string }>({});
   const [mounted, setMounted] = useState(false);
   const [tab, setTab] = useState<TabKey>('overview');
+  const [sub, setSub] = useState<Record<string, string>>({});
   const [caseRefundPending, setCaseRefundPending] = useState(0);
   const refreshCaseRefundCount = useCallback(async () => {
     const { count } = await supabase.from('case_refund_requests').select('id', { count: 'exact', head: true }).eq('status', 'PENDING');
@@ -165,6 +181,36 @@ export default function AdminDashboardPage(props: {
   const [records, setRecords] = useState<any[]>([]);
   const [inactiveUsers, setInactiveUsers] = useState<any[]>([]);
 
+  /* ---------- instant paint from the last visit (stale-while-revalidate) ---------- */
+  const CORE_CACHE_KEY = 'admin:core:v1';
+  const bundleRef = useRef<Record<string, any>>({});
+  useEffect(() => {
+    const c = cacheGet<Record<string, any>>(CORE_CACHE_KEY);
+    if (!c) return;
+    bundleRef.current = c;
+    if (c.walletProfiles) setWalletProfiles(c.walletProfiles);
+    if (c.recharges) setRecharges(c.recharges);
+    if (c.estimatesList) setEstimatesList(c.estimatesList);
+    if (c.serviceRecordsList) setServiceRecordsList(c.serviceRecordsList);
+    if (c.txns) setTxns(c.txns);
+    if (c.ledger) setLedger(c.ledger);
+    if (c.refundRequests) setRefundRequests(c.refundRequests);
+    if (c.incomes) setIncomes(c.incomes);
+    if (c.payouts) setPayouts(c.payouts);
+    if (c.rbacProfiles) setRbacProfiles(c.rbacProfiles);
+    if (c.totalUsers != null) setTotalUsers(c.totalUsers);
+    if (c.razorpayTransactions) setRazorpayTransactions(c.razorpayTransactions);
+    if (c.auditLogs) setAuditLogs(c.auditLogs);
+    if (c.monthlyCases) setMonthlyCases(c.monthlyCases);
+    if (c.t) setLastUpdated(new Date(c.t));
+    if (c.txns && c.walletProfiles) setLoaded(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const remember = (patch: Record<string, any>) => {
+    bundleRef.current = { ...bundleRef.current, ...patch, t: Date.now() };
+    cacheSet(CORE_CACHE_KEY, bundleRef.current);
+  };
+
   /* ---------- UI state ---------- */
   const [userTableSearch, setUserTableSearch] = useState('');
   const [selectedUser, setSelectedUser] = useState<any>(null);
@@ -190,8 +236,10 @@ export default function AdminDashboardPage(props: {
   useEffect(() => installErrorMonitor(), []);
 
   useEffect(() => {
-    const h = window.location.hash.replace('#', '') as TabKey;
-    if (TAB_KEYS.includes(h)) setTab(h);
+    const raw = window.location.hash.replace('#', '');
+    const al = TAB_ALIAS[raw];
+    if (al) { setTab(al.tab); if (al.sub) setSub((p) => ({ ...p, [al.tab]: al.sub! })); }
+    else if (TAB_KEYS.includes(raw as TabKey)) setTab(raw as TabKey);
     supabase.auth.getUser().then(({ data }) => setAdminId(data?.user?.id ?? null)).catch(() => {});
   }, []);
 
@@ -207,8 +255,11 @@ export default function AdminDashboardPage(props: {
   }, [notify]);
 
   const go = useCallback((k: string) => {
-    if (!TAB_KEYS.includes(k as TabKey)) return;
-    setTab(k as TabKey);
+    const al = TAB_ALIAS[k];
+    const target = (al ? al.tab : k) as TabKey;
+    if (!TAB_KEYS.includes(target)) return;
+    setTab(target);
+    if (al?.sub) setSub((p) => ({ ...p, [target]: al.sub! }));
     try { window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${k}`); } catch { /* ignore */ }
     window.scrollTo({ top: 0 });
   }, []);
@@ -230,7 +281,7 @@ export default function AdminDashboardPage(props: {
     async (key: string, label: string, fn: () => PromiseLike<any>, opts: { tolerateMissing?: boolean; cap?: number } = {}) => {
       const t0 = Date.now();
       let res: any;
-      try { res = await fn(); } catch (e: any) { res = { data: null, error: { message: e?.message || String(e) } }; }
+      try { res = await withRetry(fn as () => PromiseLike<any>); } catch (e: any) { res = { data: null, error: { message: e?.message || String(e) } }; }
       const ms = Date.now() - t0;
       const err = res?.error ?? null;
       const missing = !!err && !!opts.tolerateMissing && isMissingTable(err);
@@ -273,6 +324,13 @@ export default function AdminDashboardPage(props: {
         setServiceRecordsList(revenue.services.data);
         setTxns(buildRevenueTxns(revenue.estimates.data, revenue.services.data));
       }
+      remember({
+        ...(!profilesRes.error ? { walletProfiles: profilesRes.data || [] } : {}),
+        ...(!rechargesRes.error ? { recharges: rechargesRes.data || [] } : {}),
+        ...(!revenue.estimates.error && !revenue.services.error
+          ? { estimatesList: revenue.estimates.data, serviceRecordsList: revenue.services.data, txns: buildRevenueTxns(revenue.estimates.data, revenue.services.data) }
+          : {}),
+      });
       setLastUpdated(new Date());
       setLoaded(true);
 
@@ -304,16 +362,33 @@ export default function AdminDashboardPage(props: {
       if (!incomesRes.error) setIncomes(incomesRes.data || []);
       if (!payoutsRes.error) setPayouts(payoutsRes.data || []);
       setPayoutsOk(!payoutsRes.error || !!payoutsRes.missing);
-      if (!rbacRes.error) {
-        const list = [...(rbacRes.data || [])];
+      let rbacData: any[] | null = rbacRes.error ? null : rbacRes.data || [];
+      if (rbacData === null) {
+        // The counting RPC is heavy and can time out: fall back to the plain profile list so the screen still opens.
+        const plain = await fetchAll((a, b) => supabase.from('profiles').select('*').order('id').range(a, b));
+        if (!plain.error) rbacData = plain.data;
+      }
+      if (rbacData) {
+        const list = [...rbacData];
         list.sort((a: any, b: any) => String(a.full_name || '').toLowerCase().localeCompare(String(b.full_name || '').toLowerCase()));
         setRbacProfiles(list);
+        remember({ rbacProfiles: list });
       }
       if (!usersRes.error) setTotalUsers(Number(usersRes.data ?? 0));
       if (!onlineRes.error) { setOnlineCount(onlineRes.count ?? 0); setQueryLatency(onlineRes.ms); }
       if (!rpRes.error) setRazorpayTransactions((rpRes.data || []).filter((t: any) => !isRefundedRef({ ref_no: t.ref_no ?? t.reference_no ?? t.receipt ?? t.reference_id })));
       if (!auditRes.error) setAuditLogs(auditRes.data || []);
       if (!casesRes.error) setMonthlyCases(casesRes.data || []);
+      remember({
+        ...(!ledgerRes.error ? { ledger: ledgerRes.data || [] } : {}),
+        ...(!refundsRes.error ? { refundRequests: refundsRes.data || [] } : {}),
+        ...(!incomesRes.error ? { incomes: incomesRes.data || [] } : {}),
+        ...(!payoutsRes.error ? { payouts: payoutsRes.data || [] } : {}),
+        ...(!usersRes.error ? { totalUsers: Number(usersRes.data ?? 0) } : {}),
+        ...(!rpRes.error ? { razorpayTransactions: (rpRes.data || []).filter((t: any) => !isRefundedRef({ ref_no: t.ref_no ?? t.reference_no ?? t.receipt ?? t.reference_id })) } : {}),
+        ...(!auditRes.error ? { auditLogs: auditRes.data || [] } : {}),
+        ...(!casesRes.error ? { monthlyCases: casesRes.data || [] } : {}),
+      });
 
       /* error-log summary for the nav badge / overview (full view lives in System health) */
       const errRows: any[] = errRes.error ? [] : errRes.data || [];
@@ -540,9 +615,8 @@ export default function AdminDashboardPage(props: {
   );
 
   const badges: Partial<Record<TabKey, { n: number; tone: 'warning' | 'negative' }>> = {};
-  if (rechargeStats.pendingN) badges.recharges = { n: rechargeStats.pendingN, tone: 'warning' };
-  if (pendingRefundCount) badges.refunds = { n: pendingRefundCount, tone: 'warning' };
-  if (caseRefundPending) badges.caseRefunds = { n: caseRefundPending, tone: 'warning' };
+  if (rechargeStats.pendingN) badges.wallet = { n: rechargeStats.pendingN, tone: 'warning' };
+  if (pendingRefundCount + caseRefundPending) badges.refunds = { n: pendingRefundCount + caseRefundPending, tone: 'warning' };
   if (health && (health.critical24h > 0 || health.failedSources > 0)) badges.health = { n: health.critical24h + health.failedSources, tone: 'negative' };
   else if (health && health.open24h > 0) badges.health = { n: health.open24h, tone: 'warning' };
 
@@ -577,6 +651,16 @@ export default function AdminDashboardPage(props: {
         </div>
       );
     }
+    const subOf = (t: TabKey) => sub[t] || SUBVIEWS[t]?.[0]?.key || '';
+    const subBar = (t: TabKey, counts: Record<string, number> = {}) => (
+      <div className="mb-4 overflow-x-auto">
+        <Segmented
+          value={subOf(t)}
+          onChange={(v) => setSub((p) => ({ ...p, [t]: v }))}
+          options={(SUBVIEWS[t] || []).map((o) => ({ value: o.key, label: counts[o.key] ? `${o.label} (${counts[o.key]})` : o.label }))}
+        />
+      </div>
+    );
     switch (tab) {
       case 'overview':
         return (
@@ -588,34 +672,52 @@ export default function AdminDashboardPage(props: {
         );
       case 'revenue':
         return (
-          <div className="space-y-2">
-            <RevenueInspector txns={txns} onGenerateGst={generatePeriodGst} />
-            <p className="text-[11px] text-slate-400">Revenue rules v{FINANCE_RULES_VERSION}. A payment with a Razorpay payment id counts as received even if its status still says pending.</p>
+          <div>
+            {subBar('revenue')}
+            {subOf('revenue') === 'razorpay' ? (
+              <div className="space-y-5">
+                <Card title="Razorpay revenue analytics"><RazorpayRevenueChart transactions={razorpayTransactions} /></Card>
+                <AdminRazorpayLiveWidget transactions={txns} estimates={estimatesList} serviceRecords={serviceRecordsList} />
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <RevenueInspector txns={txns} onGenerateGst={generatePeriodGst} />
+                <p className="text-[11px] text-slate-400">Revenue rules v{FINANCE_RULES_VERSION}. A payment with a Razorpay payment id counts as received even if its status still says pending.</p>
+              </div>
+            )}
           </div>
         );
       case 'wallet':
         return (
-          <WalletOverviewPanel
-            recharges={recharges} profiles={walletProfiles} ledger={ledger} ledgerOk={ledgerOk}
-            walletPaidTxns={txns} excludeUserIds={EXCLUDE_ADMIN}
-          />
-        );
-      case 'recharges':
-        return (
-          <div className="space-y-5">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <Stat label="Pending approval" value={inr0(rechargeStats.pending)} tone={rechargeStats.pendingN ? 'warning' : 'neutral'} hint={`${rechargeStats.pendingN} request${rechargeStats.pendingN === 1 ? '' : 's'}`} />
-              <Stat label="Approved this month" value={inr0(rechargeStats.approvedMonth)} tone="positive" />
-              <Stat label="Approved all time" value={inr0(rechargeStats.approvedAll)} tone="info" />
-              <Stat label="Rejected all time" value={inr0(rechargeStats.rejected)} />
-            </div>
-            <RechargeRequestsTable requests={recharges} busyId={busyRechargeId} onApprove={approveRecharge} onReject={rejectRecharge} onRevoke={revokeRecharge} />
+          <div>
+            {subBar('wallet', { requests: rechargeStats.pendingN })}
+            {subOf('wallet') === 'requests' ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <Stat label="Pending approval" value={inr0(rechargeStats.pending)} tone={rechargeStats.pendingN ? 'warning' : 'neutral'} hint={`${rechargeStats.pendingN} request${rechargeStats.pendingN === 1 ? '' : 's'}`} />
+                  <Stat label="Approved this month" value={inr0(rechargeStats.approvedMonth)} tone="positive" />
+                  <Stat label="Approved all time" value={inr0(rechargeStats.approvedAll)} tone="info" />
+                  <Stat label="Rejected all time" value={inr0(rechargeStats.rejected)} />
+                </div>
+                <RechargeRequestsTable requests={recharges} busyId={busyRechargeId} onApprove={approveRecharge} onReject={rejectRecharge} onRevoke={revokeRecharge} />
+              </div>
+            ) : (
+              <WalletOverviewPanel
+                recharges={recharges} profiles={walletProfiles} ledger={ledger} ledgerOk={ledgerOk}
+                walletPaidTxns={txns} excludeUserIds={EXCLUDE_ADMIN}
+              />
+            )}
           </div>
         );
-      case 'caseRefunds':
-        return <AdminCaseRefundsWidget onChanged={() => void refreshCaseRefundCount()} />;
       case 'refunds':
-        return <AdminRefundRequestsWidget refundRequests={refundRequests} onUpdate={() => void loadCore()} />;
+        return (
+          <div>
+            {subBar('refunds', { wallet: pendingRefundCount, case: caseRefundPending })}
+            {subOf('refunds') === 'case'
+              ? <AdminCaseRefundsWidget onChanged={() => void refreshCaseRefundCount()} />
+              : <AdminRefundRequestsWidget refundRequests={refundRequests} onUpdate={() => void loadCore()} />}
+          </div>
+        );
       case 'profit':
         return (
           <div className="space-y-8">
@@ -640,26 +742,24 @@ export default function AdminDashboardPage(props: {
             <GstManager incomes={incomes} onAdd={addIncome} />
           </div>
         );
-      case 'razorpay':
-        return (
-          <div className="space-y-5">
-            <Card title="Razorpay revenue analytics"><RazorpayRevenueChart transactions={razorpayTransactions} /></Card>
-            <AdminRazorpayLiveWidget transactions={txns} estimates={estimatesList} serviceRecords={serviceRecordsList} />
-          </div>
-        );
       case 'users':
         return (
-          <div className="space-y-5">
-            <UserManagementRBAC
-              filteredProfiles={filteredProfiles}
-              userTableSearch={userTableSearch} setUserTableSearch={setUserTableSearch}
-              modalSelectedDate={modalSelectedDate} setModalSelectedDate={setModalSelectedDate}
-              modalSelectedMonth={modalSelectedMonth} setModalSelectedMonth={setModalSelectedMonth}
-              modalFilterType={modalFilterType} setModalFilterType={setModalFilterType}
-              hiddenSections={hiddenSections} toggleSection={toggleSection}
-              handleUpdateUserRbac={handleUpdateUserRbac}
-              handleOpenUserEstimates={(p: any) => setSelectedUser(p)}
-            />
+          <div>
+            {subBar('users')}
+            {subOf('users') === 'approvals' && (
+              <div className="space-y-5">
+                <AdminPendingApprovalsWidget onActionComplete={() => void loadCore()} />
+                <AdminCreateUserWidget onUserCreated={() => void loadCore()} />
+              </div>
+            )}
+            {subOf('users') === 'broadcast' && (
+              <div className="space-y-5">
+                <AdminBroadcastWidget />
+                <PushNotificationManager />
+              </div>
+            )}
+            {subOf('users') === 'dormant' && (
+              <div className="space-y-5">
             <Card
               title="Dormant users"
               subtitle={`${inactiveUsers.length} user${inactiveUsers.length === 1 ? '' : 's'} with no login in the last ${inactiveDays} days`}
@@ -685,19 +785,24 @@ export default function AdminDashboardPage(props: {
                 ))}
               </div>
             </Card>
+              </div>
+            )}
+            {subOf('users') === 'list' && (
+              <UserManagementRBAC
+                filteredProfiles={filteredProfiles}
+                userTableSearch={userTableSearch} setUserTableSearch={setUserTableSearch}
+                modalSelectedDate={modalSelectedDate} setModalSelectedDate={setModalSelectedDate}
+                modalSelectedMonth={modalSelectedMonth} setModalSelectedMonth={setModalSelectedMonth}
+                modalFilterType={modalFilterType} setModalFilterType={setModalFilterType}
+                hiddenSections={hiddenSections} toggleSection={toggleSection}
+                handleUpdateUserRbac={handleUpdateUserRbac}
+                handleOpenUserEstimates={(p: any) => setSelectedUser(p)}
+              />
+            )}
           </div>
         );
       case 'premium':
         return <PremiumBillingWidget />;
-      case 'tools':
-        return (
-          <div className="space-y-5">
-            <AdminPendingApprovalsWidget onActionComplete={() => void loadCore()} />
-            <AdminCreateUserWidget onUserCreated={() => void loadCore()} />
-            <AdminBroadcastWidget />
-            <PushNotificationManager />
-          </div>
-        );
       case 'health':
         return (
           <SystemHealthPanel dataSources={sources} queryLatency={queryLatency} adminId={adminId} notify={notify} onStats={setHealth} />

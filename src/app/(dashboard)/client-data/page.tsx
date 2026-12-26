@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { cacheGet, cacheSet } from "@/lib/dataCache";
 
 export default function ClientDataPage() {
   const [clients, setClients] = useState<any[]>([]);
@@ -17,7 +18,9 @@ export default function ClientDataPage() {
 
   // FETCH
   const fetchClients = async () => {
-    setLoading(true);
+    // Previous list is shown at once; the fresh list replaces it when it arrives
+    const cached = cacheGet<any[]>("client-data:list");
+    if (cached) { setClients(cached); setLoading(false); } else { setLoading(true); }
 
     const { data, error } = await supabase
       .from("clients")
@@ -25,11 +28,10 @@ export default function ClientDataPage() {
       .order("client_name", { ascending: true });
 
     if (error) {
-      
-      setClients([]);
+      if (!cached) setClients([]);
     } else {
-      
       setClients(data || []);
+      cacheSet("client-data:list", data || []);
     }
 
     setLoading(false);

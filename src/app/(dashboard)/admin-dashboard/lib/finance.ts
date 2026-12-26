@@ -15,6 +15,8 @@
    wallet usage must never be added together (that double-counts).
    ============================================================ */
 
+import { isTimeoutError, withRetry } from '@/lib/dataCache';
+
 /* ---------- Pure helpers (no I/O) ---------- */
 
 export const toNum = (v: unknown): number => {
@@ -219,40 +221,93 @@ export interface FetchAllResult<T> {
  */
 export async function fetchAll<T = any>(
   build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
-  opts: { pageSize?: number; maxRows?: number } = {}
+  opts: { pageSize?: number; maxRows?: number; parallel?: number } = {}
 ): Promise<FetchAllResult<T>> {
-  const pageSize = opts.pageSize ?? 1000;
-  const maxRows = opts.maxRows ?? 250000;
-  const out: T[] = [];
-  let from = 0;
-  let lastSig = '';
+  let pageSize = opts.pageSize ?? 1000;
+  let res = await fetchAllOnce<T>(build, pageSize, opts.maxRows ?? 250000, opts.parallel ?? 4);
+  // A statement timeout on a big table: retry with smaller pages instead of failing the whole screen.
+  for (let i = 0; i < 2 && res.error && isTimeoutError(res.error) && pageSize > 250; i++) {
+    pageSize = Math.max(250, Math.floor(pageSize / 2));
+    res = await fetchAllOnce<T>(build, pageSize, opts.maxRows ?? 250000, opts.parallel ?? 4);
+  }
+  return res;
+}
+
+async function fetchAllOnce<T>(
+  build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+  pageSize: number,
+  maxRows: number,
+  parallel: number
+): Promise<FetchAllResult<T>> {
+  const page = (k: number) => withRetry(() => build(k * pageSize, k * pageSize + pageSize - 1));
+  const fail = (data: T[], e: any): FetchAllResult<T> => ({
+    data, error: { message: e?.message || String(e), code: e?.code }, truncated: false,
+  });
+  const sigOf = (rows: T[]) => (rows.length ? `${rows.length}|${JSON.stringify(rows[0])}|${JSON.stringify(rows[rows.length - 1])}` : '');
+
+  // Page 0 alone: it also tells us whether the source honours .range() at all.
+  const first = await page(0);
+  if (first.error) return fail([], first.error);
+  const firstRows = first.data || [];
+  // An RPC that returns one JSON array ignores .range(): stop instead of looping on the same payload.
+  if (firstRows.length > pageSize || firstRows.length < pageSize) return { data: firstRows, error: null, truncated: false };
+
+  const out: T[] = [...firstRows];
+  const firstSig = sigOf(firstRows);
+  let next = 1;
   while (true) {
-    let res;
-    try {
-      res = await build(from, from + pageSize - 1);
-    } catch (e: any) {
-      return { data: out, error: { message: e?.message || String(e) }, truncated: false };
+    // Several pages at once (the old code asked for them one by one, which made big tables very slow)
+    const wave = await Promise.all(Array.from({ length: parallel }, (_, i) => page(next + i)));
+    for (let i = 0; i < wave.length; i++) {
+      const r = wave[i];
+      if (r.error) return fail(out, r.error);
+      const rows = r.data || [];
+      if (next + i === 1 && rows.length && sigOf(rows) === firstSig) return { data: out, error: null, truncated: false };
+      out.push(...rows);
+      if (rows.length < pageSize) return { data: out, error: null, truncated: false };
+      if (out.length >= maxRows) return { data: out, error: null, truncated: true };
     }
-    if (res.error) {
-      return {
-        data: out,
-        error: { message: res.error.message || String(res.error), code: res.error.code },
-        truncated: false,
-      };
+    next += parallel;
+  }
+}
+
+/* ---------- Lean column lists: heavy JSON columns (form_snapshot etc.) are never downloaded for totals ---------- */
+
+const LEAN_MEMO: Record<string, string> = {};
+const HEAVY_NAME = /snapshot|details|payload|json|pdf|html|base64|image|signature|attachment|blob|raw|metadata|geometry|layout|plan_data|input_data|form_data|boq|items|rooms|floors/i;
+
+/**
+ * Looks at a few recent rows once, keeps every small scalar column and drops big JSON / text columns.
+ * Falls back to '*' when the table is empty or the check fails, so a screen never breaks because of this.
+ * For service_records the first buyer name is read straight out of form_snapshot (a few bytes instead of the whole JSON).
+ */
+export async function leanSelect(supabase: any, table: string): Promise<string> {
+  if (LEAN_MEMO[table]) return LEAN_MEMO[table];
+  const storeKey = `lean_cols_v2_${table}`;
+  try {
+    if (typeof window !== 'undefined') {
+      const c = window.localStorage.getItem(storeKey);
+      if (c) return (LEAN_MEMO[table] = c);
     }
-    const rows = res.data || [];
-    // Safety: an RPC that returns one JSON array ignores .range() and would answer with the same
-    // payload forever. Stop when a page is larger than requested or repeats the previous page.
-    const sig = rows.length ? `${rows.length}|${JSON.stringify(rows[0])}|${JSON.stringify(rows[rows.length - 1])}` : '';
-    if (rows.length > pageSize || (sig && sig === lastSig)) {
-      if (rows.length > pageSize) out.push(...rows);
-      return { data: out, error: null, truncated: false };
+  } catch { /* ignore */ }
+  try {
+    const { data, error } = await withRetry(() => supabase.from(table).select('*').order('created_at', { ascending: false }).limit(8));
+    if (error || !data?.length) return '*';
+    const keys: string[] = Array.from(new Set<string>(data.flatMap((r: any) => Object.keys(r))));
+    const keep = keys.filter((k) =>
+      !HEAVY_NAME.test(k) &&
+      data.every((r: any) => { const v = r[k]; return v == null || (typeof v !== 'object' && String(v).length <= 400); })
+    );
+    if (!keep.includes('id') || !keep.includes('created_at')) return '*';
+    let sel = keep.join(',');
+    if (table === 'service_records' && keys.includes('form_snapshot')) {
+      sel += ',snap_buyer_name:form_snapshot->buyers->0->>name,snap_client_name:form_snapshot->>clientName';
     }
-    lastSig = sig;
-    out.push(...rows);
-    if (rows.length < pageSize) return { data: out, error: null, truncated: false };
-    from += pageSize;
-    if (out.length >= maxRows) return { data: out, error: null, truncated: true };
+    LEAN_MEMO[table] = sel;
+    try { if (typeof window !== 'undefined') window.localStorage.setItem(storeKey, sel); } catch { /* ignore */ }
+    return sel;
+  } catch {
+    return '*';
   }
 }
 
@@ -305,7 +360,7 @@ export function buildRevenueTxns(estimates: any[], services: any[]): RevenueTxn[
     const amount = firstPositive(
       item.gateway_fee, item.user_payment, item.user_service_fee, item.fee_standard, item.amount
     );
-    let customerName = item.customer_name;
+    let customerName = item.customer_name || item.snap_buyer_name || item.snap_client_name;
     if (!customerName && item.form_snapshot) {
       try {
         const snap = typeof item.form_snapshot === 'string' ? JSON.parse(item.form_snapshot) : item.form_snapshot;
@@ -616,10 +671,13 @@ export async function fetchRevenueSources(
     return [r, Date.now() - t0];
   };
 
+  // Only small columns are downloaded (big JSON columns made these two queries slow and time out)
+  const [estCols, svcCols] = await Promise.all([leanSelect(supabase, 'estimates'), leanSelect(supabase, 'service_records')]);
+
   const [[estimates, estMs], [services, svcMs]] = await Promise.all([
     timed(
       fetchAll<any>((a, b) => {
-        let q = supabase.from('estimates').select('*');
+        let q = supabase.from('estimates').select(estCols);
         if (range?.from) q = q.gte('created_at', range.from);
         if (range?.to) q = q.lt('created_at', range.to);
         return q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(a, b);
@@ -627,7 +685,7 @@ export async function fetchRevenueSources(
     ),
     timed(
       fetchAll<any>((a, b) => {
-        let q = supabase.from('service_records').select('*').or('payment_status.ilike.paid,payment_status.ilike.success,payment_status.ilike.completed,payment_status.ilike.captured,payment_status.ilike.pending,razorpay_payment_id.not.is.null');
+        let q = supabase.from('service_records').select(svcCols).or('payment_status.ilike.paid,payment_status.ilike.success,payment_status.ilike.completed,payment_status.ilike.captured,payment_status.ilike.pending,razorpay_payment_id.not.is.null');
         if (range?.from) q = q.gte('created_at', range.from);
         if (range?.to) q = q.lt('created_at', range.to);
         return q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(a, b);

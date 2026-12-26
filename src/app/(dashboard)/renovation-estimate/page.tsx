@@ -380,7 +380,7 @@ export default function RenovationEstimatePage() {
           const { data: rec } = await supabase.from("estimates").select("*").eq("ref_no", storedRef).maybeSingle();
           const createdAt = rec?.created_at ? new Date(rec.created_at).getTime() : 0;
           if (createdAt && Date.now() - createdAt > ESTIMATE_VALIDITY_DAYS * 24 * 60 * 60 * 1000) {
-            if (!confirm(`Ye estimate ${ESTIMATE_VALIDITY_DAYS} din se purana hai.\nNaya REF NO banega aur naye estimate ka payment lagega. Continue?`)) return;
+            if (!confirm(`This estimate is older than ${ESTIMATE_VALIDITY_DAYS} days.\nA new REF NO will be created and the new estimate will be charged. Continue?`)) return;
             newRef = true; forceFlag = true; reason = "EXPIRED_60_DAYS";
           }
         } catch (e) {  }
@@ -393,7 +393,7 @@ export default function RenovationEstimatePage() {
         if (stored.customer_name && stored.property_address &&
             (nameChg > NAME_ADDRESS_CHANGE_LIMIT || addrChg > NAME_ADDRESS_CHANGE_LIMIT)) {
           if (isRealRef(storedRef) &&
-              !confirm(`Customer name / property address ${NAME_ADDRESS_CHANGE_LIMIT}% se zyada badal gaya hai.\nNaya REF NO banega aur naye estimate ka payment lagega. Continue?`)) return;
+              !confirm(`Customer name / property address has changed by more than ${NAME_ADDRESS_CHANGE_LIMIT}%.\nA new REF NO will be created and the new estimate will be charged. Continue?`)) return;
           newRef = true;
           reason = "NAME_ADDRESS_CHANGED";
         }
@@ -424,7 +424,7 @@ export default function RenovationEstimatePage() {
               .select("*", { count: "exact", head: true })
               .eq("ref_no", storedRef);
             if (!cErr && count !== null && count >= RENOVATION_EDIT_LIMIT) {
-              alert(`LIMIT REACHED: Aap is estimate (Ref: ${storedRef}) ko ${RENOVATION_EDIT_LIMIT} baar se zyada edit nahi kar sakte.\nNaya estimate banane ke liye "Clear" dabayein.`);
+              alert(`LIMIT REACHED: You cannot edit this estimate (Ref: ${storedRef}) more than ${RENOVATION_EDIT_LIMIT} times.\nPress "Clear" to create a new estimate.`);
               return;
             }
             const { data: { user } } = await supabase.auth.getUser();

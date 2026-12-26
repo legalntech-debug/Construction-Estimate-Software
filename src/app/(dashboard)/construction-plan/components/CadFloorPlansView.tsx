@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { formatDim, renderSideDim } from "./CadDimUtils";
+import { formatDim, renderSideDim, clearTextPos } from "./CadDimUtils";
+import { useDimsVisible } from "./dimVisibility";
 import { placeRoomLabel, buildNameVariants, doorSwingBox, Box } from "../engine/labelPlacer";
 import { FloorData, FloorRoom, PlacedDoor, PlacedWindow } from "../engine/planningTypes";
 import { validateConstructionPlan, RenderedRoomBox } from "../engine/validationEngine";
@@ -71,6 +72,7 @@ export default function CadFloorPlansView({
   baseArea,
   sectionMarkers = [],
 }: CadFloorPlansViewProps) {
+  const dimsVisible = useDimsVisible();   // v8: dimensions ON / OFF (store change par re-render)
 
   const [showValidationBanner, setShowValidationBanner] = useState(false);
 
@@ -768,6 +770,9 @@ export default function CadFloorPlansView({
         void plotWidthForWallFt;
 
         const outerWallThicknessFt = 4 / 12;
+        const dimCuts = sectionMarkers.map((m) => (m.cut.axis === "VERTICAL"
+          ? { axis: "VERTICAL" as const, px: Math.min(p0.x, p1.x, p2.x, p3.x) + m.posOuterFt * scale }
+          : { axis: "HORIZONTAL" as const, px: Math.min(p0.y, p1.y, p2.y, p3.y) + m.posOuterFt * scale }));
         const outerWallPx = outerWallThicknessFt * scale;
         const i0 = { x: p0.x + outerWallPx, y: p0.y + outerWallPx };
         const i1 = { x: p1.x - outerWallPx, y: p1.y + outerWallPx };
@@ -966,7 +971,12 @@ export default function CadFloorPlansView({
                     };
                     return (
                       <g key={`tower-stairs-${index}-${rIdx}`}>
-                        {renderEngineStaircase(rx, ry, rw, rh, stairConfig)}
+                        {(() => {
+                          const sd = (rm as any)?.stairDrawRect;
+                          return sd
+                            ? renderEngineStaircase(i0.x + sd.x * scale, i0.y + sd.y * scale, sd.w * scale, sd.h * scale, stairConfig)
+                            : renderEngineStaircase(rx, ry, rw, rh, stairConfig);
+                        })()}
                       </g>
                     );
                   }
@@ -1056,7 +1066,7 @@ export default function CadFloorPlansView({
                       </g>
                     )}
 
-                    {!(String(rm.name || "").toUpperCase() === "PASSAGE" && (rm as any).pinkGuideLines) && (() => {
+                    {!(rm as any).noLabel && !(String(rm.name || "").toUpperCase() === "PASSAGE" && (rm as any).pinkGuideLines) && (() => {
                       const selfBox: Box = { x: rx, y: ry, w: rw, h: rh };
                       const obstacles: Box[] = [];
                       const hit = (a: Box, b: Box) =>
@@ -1101,7 +1111,7 @@ export default function CadFloorPlansView({
 
                       const fullName = String((rm as any).displayName || rm.name || "ROOM").toUpperCase();
                       const shortName = getSmartLabel(fullName, 0);
-                      const dimText = rw >= 4 && rh >= 4
+                      const dimText = dimsVisible && rw >= 4 && rh >= 4
                         ? `${formatDim(rw, scale, measurementUnit)} x ${formatDim(rh, scale, measurementUnit)}`
                         : undefined;
 
@@ -1258,16 +1268,56 @@ export default function CadFloorPlansView({
               outerPolyPx.map((a: any, k: number) => {
                 const b = outerPolyPx[(k + 1) % outerPolyPx.length];
                 if (Math.hypot(b.x - a.x, b.y - a.y) < 3 * scale) return null;
-                return <React.Fragment key={`odim-${index}-${k}`}>{renderSideDim(a, b, centerPt, scale, measurementUnit)}</React.Fragment>;
+                return <React.Fragment key={`odim-${index}-${k}`}>{renderSideDim(a, b, centerPt, scale, measurementUnit, dimCuts)}</React.Fragment>;
               })
             ) : (
               <>
-                {renderSideDim(p0, p1, centerPt, scale, measurementUnit)}
-                {renderSideDim(p3, p2, centerPt, scale, measurementUnit)}
-                {renderSideDim(p1, p2, centerPt, scale, measurementUnit)}
-                {renderSideDim(p0, p3, centerPt, scale, measurementUnit)}
+                {renderSideDim(p0, p1, centerPt, scale, measurementUnit, dimCuts)}
+                {renderSideDim(p3, p2, centerPt, scale, measurementUnit, dimCuts)}
+                {renderSideDim(p1, p2, centerPt, scale, measurementUnit, dimCuts)}
+                {renderSideDim(p0, p3, centerPt, scale, measurementUnit, dimCuts)}
               </>
             )}
+
+            {/* v26: TOWER floor - tower box (stair + lobby + rooms) ki overall width x length, external to external (khuli terrace chhod kar) */}
+            {isTowerFloor && dimsVisible && (() => {
+              const built = roomList.filter((r: any) => !r.isOpen && !String(r.name || "").toUpperCase().includes("TERRACE") && !r.isSubRoom && String(r.roomType || r.type || "").toLowerCase() !== "duct" && String(r.name || "").toUpperCase() !== "DUCT");   // v15: duct box se bahar nikle to bhi box ki dimension na badle
+              if (!built.length) return null;
+              const minX = Math.min(...built.map((r: any) => r.x)), maxX = Math.max(...built.map((r: any) => r.x + r.w));
+              const minY = Math.min(...built.map((r: any) => r.y)), maxY = Math.max(...built.map((r: any) => r.y + r.h));
+              // frame se chhota box hi dikhana hai (poora roof ho to upar ki outer dimension kaafi hai)
+              if (maxX - minX >= clearInnerWFt - 0.3 && maxY - minY >= clearInnerHFt - 0.3) return null;
+              const bx0 = i0.x + minX * scale - outerWallPx, bx1 = i0.x + maxX * scale + outerWallPx;
+              const by0 = i0.y + minY * scale - outerWallPx, by1 = i0.y + maxY * scale + outerWallPx;
+              const topY = Math.min(p0.y, p1.y) - 34, leftX = Math.min(p0.x, p3.x) - 34;
+              const tick = 2.2;
+              const wTx = clearTextPos(bx0, bx1, dimCuts.filter((c) => c.axis === "VERTICAL").map((c) => c.px), 22);
+              const lTy = clearTextPos(by0, by1, dimCuts.filter((c) => c.axis === "HORIZONTAL").map((c) => c.px), 22);
+              const wTxt = formatDim(bx1 - bx0, scale, measurementUnit), lTxt = formatDim(by1 - by0, scale, measurementUnit);
+              const ext = { stroke: LINE_PRIMARY, strokeWidth: 0.35, strokeDasharray: "3 2" } as const;
+              return (
+                <g id="tower-box-dimensions">
+                  {/* width */}
+                  <line x1={bx0} y1={by0} x2={bx0} y2={topY - 4} {...ext} />
+                  <line x1={bx1} y1={by0} x2={bx1} y2={topY - 4} {...ext} />
+                  <line x1={bx0} y1={topY} x2={bx1} y2={topY} stroke={LINE_PRIMARY} strokeWidth="0.7" />
+                  <line x1={bx0 - tick} y1={topY + tick} x2={bx0 + tick} y2={topY - tick} stroke={LINE_PRIMARY} strokeWidth="0.9" />
+                  <line x1={bx1 - tick} y1={topY + tick} x2={bx1 + tick} y2={topY - tick} stroke={LINE_PRIMARY} strokeWidth="0.9" />
+                  <rect x={wTx - 22} y={topY - 5} width={44} height={10} fill={BG_FILL} />
+                  <text x={wTx} y={topY} textAnchor="middle" dominantBaseline="middle" fill={TEXT_PRIMARY} style={{ fontWeight: "900", fontSize: "7.5px", fontFamily: "sans-serif" }}>{wTxt}</text>
+                  {/* length */}
+                  <line x1={bx0} y1={by0} x2={leftX - 4} y2={by0} {...ext} />
+                  <line x1={bx0} y1={by1} x2={leftX - 4} y2={by1} {...ext} />
+                  <line x1={leftX} y1={by0} x2={leftX} y2={by1} stroke={LINE_PRIMARY} strokeWidth="0.7" />
+                  <line x1={leftX - tick} y1={by0 + tick} x2={leftX + tick} y2={by0 - tick} stroke={LINE_PRIMARY} strokeWidth="0.9" />
+                  <line x1={leftX - tick} y1={by1 + tick} x2={leftX + tick} y2={by1 - tick} stroke={LINE_PRIMARY} strokeWidth="0.9" />
+                  <g transform={`translate(${leftX}, ${lTy}) rotate(-90)`}>
+                    <rect x={-22} y={-5} width={44} height={10} fill={BG_FILL} />
+                    <text x={0} y={0} textAnchor="middle" dominantBaseline="middle" fill={TEXT_PRIMARY} style={{ fontWeight: "900", fontSize: "7.5px", fontFamily: "sans-serif" }}>{lTxt}</text>
+                  </g>
+                </g>
+              );
+            })()}
 
             {/* section-cut symbols (A-A, B-B ...): same positions that drive the Section views */}
             {sectionMarkers.map((m) => (

@@ -1,4 +1,5 @@
 import React from "react";
+import { useDimsVisible } from "./dimVisibility";
 import { formatDim, renderTopWidthDim, renderHeightDim } from "./CadDimUtils";
 import { DrawingDefs, GroundLine, LevelMarkers, PlinthDim, HDim, levelTagsFrom, INK, GREY, FS } from "./CadDrawKit";
 import { SectionModel, Levels, SectionFloor, WallCut, WALL_T } from "../engine/sectionEngine";
@@ -37,6 +38,7 @@ function subtract(lo: number, hi: number, cut: [number, number][]): [number, num
 export default function CadSectionRenderer({
   model, levels, scale, x0, measurementUnit, mosV0Ft = 0, mosV1Ft = 0, hasBasement, basementFt = 8, showLevels = true,
 }: Props) {
+  useDimsVisible();   // v8: dimensions ON / OFF par re-render
   const len = model.lengthV;
   const vertical = model.cut.axis === "VERTICAL";
   const X = (v: number) => x0 + (model.flip ? len - v : v) * scale;

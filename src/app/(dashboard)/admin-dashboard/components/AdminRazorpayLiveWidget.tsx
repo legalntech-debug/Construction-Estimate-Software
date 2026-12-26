@@ -105,7 +105,7 @@ export default function AdminRazorpayLiveWidget({
       }
 
       /* ---------- 4. CUSTOMER NAME FALLBACK ---------- */
-      let resolvedCustomerName = item.customer_name || item.client_name || 'N/A';
+      let resolvedCustomerName = item.customer_name || item.snap_buyer_name || item.client_name || item.snap_client_name || 'N/A';
       if ((!item.customer_name || item.customer_name === 'N/A') && item.form_snapshot) {
         try {
           const snapshot =

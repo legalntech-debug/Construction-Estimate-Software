@@ -74,7 +74,7 @@ export default function PushNotificationManager() {
 
   return (
     <div className="bg-blue-600 text-white p-3 rounded-2xl flex justify-between items-center text-xs mb-4">
-      <span>🔔 Din mein updates paane ke liye notifications enable karein!</span>
+      <span>🔔 Enable notifications to get updates during the day!</span>
       <button 
         onClick={subscribeButtonHandler}
         className="bg-white text-blue-600 px-3 py-1.5 rounded-xl font-bold shadow-sm hover:bg-blue-50 transition"

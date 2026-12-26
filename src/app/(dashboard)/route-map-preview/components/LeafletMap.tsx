@@ -3,9 +3,10 @@
 //
 // Location plan base layers (BaseMode):
 //   topo   vector topo map drawn by MapLibre GL inside Leaflet (roads with their width, houses with their outline,
-//          names). MapStyle "lines" is the black line drawing, "colour" the coloured map.
+//          names). MapStyle "layout" is the schematic drawing, "lines" the black line drawing with every house,
+//          "colour" the coloured map.
 //   tiles  plain street map, used automatically when the topo map cannot be loaded
-// The plot outline, landmarks, hand drawn lines, main road highlight and route are Leaflet overlays on top of the base layer.
+// The plot outline, landmarks, CAD objects, main road highlight and route are Leaflet overlays on top of the base layer.
 // In the editor (interactive) the plot outline can be moved, reshaped and drawn by hand; in the final view nothing moves.
 import { useEffect, useRef, useState } from "react";
 import { bearingDeg, haversineMeters, pointInRing, routeLengthMeters } from "../engine/routeMapGeo";
@@ -14,24 +15,88 @@ import { roadsFromFeatures } from "../engine/tileRoads";
 import type { BaseMode, Boundaries, MainRoadLabel, MapStyle, MapText, MapViewState } from "../engine/types";
 import {
   GREEN_HATCH_ID, LABEL_YELLOW, MAP_FONT_PX, OSM_ATTRIBUTION, PLOT_LABEL_SHORT, PRINT_PREPARE_EVENT, ROUTE_COLOR,
-  SATELLITE_TILES, STREET_TILES,
+  SATELLITE_PLACE_NAMES_TILES, SATELLITE_ROAD_NAMES_TILES, SATELLITE_TILES, STREET_TILES,
 } from "../engine/constants";
 import {
-  TEXT_HALO_BLACK, TEXT_HALO_WHITE, addHtmlMarker, ensureHatchPattern, loadLeaflet, mapLabelHtml,
-  routeLabelInfo, toLL,
+  TEXT_HALO_BLACK, TEXT_HALO_WHITE, addHtmlMarker, ensureHatchPattern, ensurePattern, loadLeaflet, mapLabelHtml,
+  toLL,
 } from "../engine/leafletSupport";
 import { escapeHtml, measureText, wrapByWidth } from "../engine/helpers";
-import { createTopoLayer } from "../engine/topoStyle";
+import { HATCH_IMAGE_ID, WATER_IMAGE_ID, createTopoLayer, hatchImage, waterImage } from "../engine/topoStyle";
+import { bestSatelliteZoom } from "../engine/satelliteZoom";
+import { circlePolygon, dashArrayFor, gripsOf, lineWeightPx, objectPolyline } from "../engine/cad";
+import type { CadObject } from "../engine/cad";
 import { ringCenter, simplifyRing } from "../engine/plotShape";
-import { edgeFacing, fitLabelInRing, placeBoundaryLabels, pxCentroid, readableAngle } from "../engine/labelLayout";
+import { edgeFacing, firstFreeCandidate, fitLabelInRing, lineTouchesBox, placeAround, placeBoundaryLabels, readableAngle, turnedBox } from "../engine/labelLayout";
 import type { LabelRect, PxPoint } from "../engine/labelLayout";
 
 // Boundary labels around the plot are shown from this zoom level on
 const BOUNDARY_LABEL_MIN_ZOOM = 16;
-const BOUNDARY_LABEL_MAX_WIDTH = 92;
-const BOUNDARY_LABEL_LINE_HEIGHT = 9.5;
+const BOUNDARY_LABEL_MAX_WIDTH = 110;
+const BOUNDARY_LABEL_LINE_HEIGHT = 11;
 // A route shorter than this (plot on the main road) gets no distance text
 const MIN_ROUTE_LABEL_M = 15;
+// Deepest zoom: the pictures of the maps are enlarged beyond their own detail
+const MAX_MAP_ZOOM = 21;
+// Border of the proposed site: yellow, with a thin black edge under it so that it can be seen on white and on pictures
+const PLOT_BORDER = "#ffd400";
+// Width (pixels at zoom 14 of the topo map) of the road classes, as drawn by the style; texts keep off the roads by this width
+const ROAD_WIDTH_AT_14: Record<string, number> = { motorway: 2.4, trunk: 2.4, primary: 2.4, secondary: 1.4, tertiary: 1.4, minor: 0.7, service: 0.5, track: 0.5 };
+const ROAD_LAYER_IDS = ["road-fill-service", "road-fill-minor", "road-fill-mid", "road-fill-major"];
+
+// Lines of a text: the lines typed by the user, each wrapped to wrapPx (0 = not wrapped)
+const textLines = (text: string, wrapPx: number | undefined, size: number): string[] =>
+  text.split("\n").flatMap((paragraph) => (wrapPx && wrapPx > 0 && paragraph.trim() ? wrapByWidth(paragraph, wrapPx, size, 99) : [paragraph]));
+const textBlockSize = (lines: string[], size: number) => ({
+  w: Math.max(1, ...lines.map((l) => measureText(l, size))) + 8,
+  h: lines.length * size * 1.25 + 6,
+});
+
+// A touch or click this close (pixels) to the plot outline, or inside it, takes the plot
+const PLOT_GRAB_PX = 16;
+
+// Distance (pixels) from a point to a polygon; 0 inside
+const distanceToPolygonPx = (pt: PxPoint, ring: PxPoint[]): number => {
+  let inside = false;
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[j];
+    const b = ring[i];
+    if (a.y > pt.y !== b.y > pt.y && pt.x < ((b.x - a.x) * (pt.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / l2));
+    best = Math.min(best, Math.hypot(pt.x - (a.x + dx * t), pt.y - (a.y + dy * t)));
+  }
+  return inside ? 0 : best;
+};
+
+// Layers of the topo map that hide the satellite picture; they turn transparent while the picture is shown under the drawing
+const UNDERLAY_PAINT: [string, string][] = [
+  ["bg", "background-opacity"],
+  ["water", "fill-opacity"],
+  ["buildings-ml", "fill-opacity"],
+  ["buildings-osm", "fill-opacity"],
+  ["landuse-residential", "fill-opacity"],
+  ["landuse-institution", "fill-opacity"],
+  ["landcover-green", "fill-opacity"],
+  ["park", "fill-opacity"],
+  ["road-fill-service", "line-opacity"],
+  ["road-fill-minor", "line-opacity"],
+  ["road-fill-mid", "line-opacity"],
+  ["road-fill-major", "line-opacity"],
+];
+const applyUnderlayPaint = (gl: any, on: boolean, schematic: boolean) =>
+  UNDERLAY_PAINT.forEach(([id, property]) => {
+    if (!gl.getLayer(id)) return;
+    // The schematic look keeps houses invisible
+    const normal = schematic && id.startsWith("buildings-") ? 0 : 1;
+    gl.setPaintProperty(id, property, on ? 0 : normal);
+  });
+
+// Every text that the map adds gets a white plate, so it stays readable over the drawing
+const LABEL_PLATE = "background:rgba(255,255,255,0.92);padding:0 2px";
 // Texts along a line sit this many pixels beside it
 const LINE_LABEL_GAP_PX = 8;
 // The red dot that marks the site is shown up to this zoom level (the outline itself is too small to see)
@@ -65,6 +130,8 @@ export interface MapApi {
   footprintAt: (p: LatLng) => LatLng[] | null;
   // Moves the map to a view (centre and zoom)
   setView: (view: MapViewState) => void;
+  // Zooms to a level (smooth, any quarter level) around the centre of the map
+  setZoom: (zoom: number) => void;
   // Roads (with names where the map has them) that the topo map shows now
   collectRoads: () => RoadWay[];
 }
@@ -95,11 +162,27 @@ interface LeafletMapProps {
   texts?: { items: MapText[]; adding: boolean; onAdd: (p: LatLng) => void };
   // Called once the topo map is drawn (the roads can be read back from it)
   onTopoReady?: () => void;
-  // Lines drawn by hand (like in a CAD program); a click on the last point of the line being drawn finishes it
-  lines?: {
-    items: LatLng[][];
-    draw?: { active: boolean; draft: LatLng[]; onAddPoint: (p: LatLng) => void; onFinish: () => void };
+  // Areas of the map that the sheet covers with its own blocks (centre and size in pixels from the top left corner of
+  // the map box); map texts keep away from them
+  keepOut?: LabelRect[];
+  // Editor: the next click on the map is handed to onPick (used to put the plot at a place)
+  // metersPerPx tells how far one pixel of the screen is, so that picking and snapping work the same at every zoom level
+  pointPick?: { active: boolean; onPick: (p: LatLng, context: { metersPerPx: number }) => void };
+  // Called when the user moves or zooms the map himself (not when the program does)
+  onUserView?: () => void;
+  // Objects drawn with the CAD tools: the finished ones, the selected ones, and the one that is being drawn (preview with the
+  // points clicked so far)
+  // edit: the selected object, which gets handles that can be dragged with the mouse or a finger to adjust it
+  cad?: {
+    objects: CadObject[];
+    selectedIds?: string[];
+    draft?: { preview: CadObject | null; points: LatLng[] } | null;
+    edit?: { object: CadObject | null; onChange: (o: CadObject) => void };
   };
+  // Size of the texts that the plan makes by itself (1 = normal)
+  textScale?: number;
+  // Editor: the satellite picture is shown under the drawing, so the drawing can be checked and traced against it (not printed)
+  underlay?: boolean;
   // Message shown on the map while data loads or when it is unavailable (screen only)
   statusChip?: string;
   // Called when the vector topo map cannot be created (libraries or style could not be loaded)
@@ -127,8 +210,8 @@ const handleHtml = (kind: "vertex" | "mid" | "move") => {
 const geoJsonRing = (coords: number[][]): LatLng[] => coords.map(([lng, lat]) => ({ lat, lng }));
 
 export default function LeafletMap({
-  site, tile, base = "topo", mapStyle = "lines", defaultZoom, initialView, markerKind, interactive = true, plot, landmarks, mainRoad, texts, lines,
-  statusChip, onTopoFailed, onTopoReady, onViewChange, route, apiRef,
+  site, tile, base = "topo", mapStyle = "layout", defaultZoom, initialView, markerKind, interactive = true, plot, landmarks, mainRoad, texts, cad, underlay, textScale,
+  keepOut, pointPick, onUserView, statusChip, onTopoFailed, onTopoReady, onViewChange, route, apiRef,
 }: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<any>(null);
@@ -148,19 +231,25 @@ export default function LeafletMap({
   const onTopoFailedRef = useRef(onTopoFailed);
   const onTopoReadyRef = useRef(onTopoReady);
   const textsRef = useRef(texts);
+  const pointPickRef = useRef(pointPick);
   const routeRef = useRef(route);
   const landmarksRef = useRef(landmarks);
   const mainRoadRef = useRef(mainRoad);
-  const linesRef = useRef(lines);
+  const onUserViewRef = useRef(onUserView);
+  const cadEditRef = useRef(cad?.edit);
+  // The label routine of the current drawing; the topo map calls it when it has drawn new roads, so that texts keep off them
+  const relabelRef = useRef<(() => void) | null>(null);
   const plotRef = useRef(plot);
   onViewChangeRef.current = onViewChange;
   onTopoFailedRef.current = onTopoFailed;
   onTopoReadyRef.current = onTopoReady;
   textsRef.current = texts;
+  pointPickRef.current = pointPick;
   routeRef.current = route;
   landmarksRef.current = landmarks;
   mainRoadRef.current = mainRoad;
-  linesRef.current = lines;
+  onUserViewRef.current = onUserView;
+  cadEditRef.current = cad?.edit;
   plotRef.current = plot;
 
   // Map creation
@@ -175,7 +264,11 @@ export default function LeafletMap({
         const map = L.map(containerRef.current, {
           center: [startView.lat, startView.lng],
           zoom: startView.zoom,
-          maxZoom: 19,
+          maxZoom: MAX_MAP_ZOOM,
+          // Smooth zoom: the + / - buttons step half a level, the wheel and two fingers any quarter level
+          zoomSnap: 0.25,
+          zoomDelta: 0.5,
+          wheelPxPerZoomLevel: 110,
           zoomControl: false,
           attributionControl: true,
           // A double click on a corner of the plot deletes it; it must not zoom the map
@@ -193,7 +286,16 @@ export default function LeafletMap({
         map.createPane("rmShapes").style.zIndex = "390";
 
         if (tile === "satellite") {
-          L.tileLayer(SATELLITE_TILES, { maxZoom: 19, attribution: "Tiles © Esri" }).addTo(map);
+          // Esri has no pictures at the closest zoom levels in every place; the closest level that has them is used, and
+          // closer views enlarge that picture instead of showing grey "Map data not yet available" tiles
+          bestSatelliteZoom(site.lat, site.lng).then((nativeZoom) => {
+            if (!mapRef.current) return;
+            const common = { maxZoom: MAX_MAP_ZOOM, maxNativeZoom: nativeZoom };
+            L.tileLayer(SATELLITE_TILES, { ...common, attribution: "Tiles © Esri" }).addTo(mapRef.current);
+            // Road names and place names over the picture (like the hybrid view of Google Maps)
+            L.tileLayer(SATELLITE_ROAD_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }).addTo(mapRef.current);
+            L.tileLayer(SATELLITE_PLACE_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }).addTo(mapRef.current);
+          });
         } else {
           map.attributionControl.addAttribution(OSM_ATTRIBUTION);
           overlayLayerRef.current = L.layerGroup();
@@ -219,23 +321,13 @@ export default function LeafletMap({
           if (lm?.adding) lm.onAdd(p);
           const tx = textsRef.current;
           if (tx?.adding) tx.onAdd(p);
+          const pk = pointPickRef.current;
+          if (pk?.active) {
+            const metersPerPx = (156543.03392 * Math.cos((e.latlng.lat * Math.PI) / 180)) / 2 ** map.getZoom();
+            pk.onPick(p, { metersPerPx });
+          }
           const mr = mainRoadRef.current;
           if (mr?.picking) mr.onPick?.(p);
-
-          // Drawing a line by hand: a click on the last point finishes the line
-          const lineDraw = linesRef.current?.draw;
-          if (lineDraw?.active) {
-            const last = lineDraw.draft[lineDraw.draft.length - 1];
-            if (last && lineDraw.draft.length >= 2) {
-              const a = map.latLngToContainerPoint([last.lat, last.lng]);
-              const b = map.latLngToContainerPoint(e.latlng);
-              if (Math.hypot(a.x - b.x, a.y - b.y) <= CLOSE_POLYGON_PX) {
-                lineDraw.onFinish();
-                return;
-              }
-            }
-            lineDraw.onAddPoint(p);
-          }
 
           // Drawing the plot outline: a click on the first point closes the polygon
           const draw = plotRef.current?.draw;
@@ -260,6 +352,13 @@ export default function LeafletMap({
         }
 
         mapRef.current = map;
+        // Moves made by the user (drag, wheel, buttons, two fingers) switch off the automatic framing of the view
+        const userMoved = () => onUserViewRef.current?.();
+        map.on("dragstart", userMoved);
+        const mapElement: HTMLElement = map.getContainer();
+        mapElement.addEventListener("wheel", userMoved, { passive: true });
+        mapElement.addEventListener("touchstart", (ev: TouchEvent) => ev.touches.length > 1 && userMoved(), { passive: true });
+        mapElement.querySelector(".leaflet-control-zoom")?.addEventListener("click", userMoved);
         setReady(true);
         const first = map.getCenter();
         onViewChangeRef.current?.({ lat: first.lat, lng: first.lng, zoom: map.getZoom() });
@@ -295,6 +394,7 @@ export default function LeafletMap({
     if (!apiRef) return;
     apiRef.current = {
       setView: (view: MapViewState) => mapRef.current?.setView([view.lat, view.lng], view.zoom, { animate: false }),
+      setZoom: (zoom: number) => mapRef.current?.setZoom(zoom, { animate: false }),
       collectRoads: () => {
         const gl = glLayerRef.current?.getMaplibreMap?.();
         if (!gl) return [];
@@ -348,7 +448,7 @@ export default function LeafletMap({
     // Plain street map
     if (base === "tiles") {
       if (!streetTileRef.current) {
-        streetTileRef.current = L.tileLayer(STREET_TILES, { maxZoom: 19, attribution: OSM_ATTRIBUTION });
+        streetTileRef.current = L.tileLayer(STREET_TILES, { maxZoom: MAX_MAP_ZOOM, attribution: OSM_ATTRIBUTION });
       }
       streetTileRef.current.addTo(map);
     } else if (streetTileRef.current) {
@@ -383,6 +483,11 @@ export default function LeafletMap({
         layer.addTo(mapRef.current);
         const gl = layer.getMaplibreMap?.();
         if (gl) {
+          gl.on("styleimagemissing", (ev: any) => {
+            if (ev.id === HATCH_IMAGE_ID && !gl.hasImage(HATCH_IMAGE_ID)) gl.addImage(HATCH_IMAGE_ID, hatchImage());
+            if (ev.id === WATER_IMAGE_ID && !gl.hasImage(WATER_IMAGE_ID)) gl.addImage(WATER_IMAGE_ID, waterImage());
+          });
+          gl.on("idle", () => relabelRef.current?.());
           gl.once("idle", () => {
             setGlStatus("ready");
             onTopoReadyRef.current?.();
@@ -417,17 +522,7 @@ export default function LeafletMap({
       L.polyline(pts, { color: "#ee6b3b", weight: 6, ...common }).addTo(layer);
     });
 
-    // The name runs parallel to the road, a little way along it
-    if (mainRoad.label) {
-      const { text, at, angleDeg } = mainRoad.label;
-      const html = mapLabelHtml(text, {
-        shift: `translate(-50%,-50%) rotate(${angleDeg.toFixed(1)}deg) translateY(${-LINE_LABEL_GAP_PX - 4}px)`,
-        font: `800 ${MAP_FONT_PX.small}px/1.2 Arial,sans-serif`,
-        halo: TEXT_HALO_WHITE,
-      });
-      addHtmlMarker(L, layer, at, html);
-    }
-  }, [ready, base, mainRoad?.lines, mainRoad?.label]);
+  }, [ready, base, mainRoad?.lines]);
 
   // Plot and landmark outlines, their names, the boundary texts around the plot and the plot editor handles.
   // Outlines are geographic polygons, so they scale with the map exactly like the real ground.
@@ -445,19 +540,26 @@ export default function LeafletMap({
     if (plotRing && plot) items.push({ ring: plotRing, labels: [plot.label, PLOT_LABEL_SHORT], outline: "#000000", isPlot: true });
     (landmarks?.items || []).forEach((lm) => lm.ring.length >= 3 && items.push({ ring: lm.ring, labels: [lm.name], outline: "#000", isPlot: false }));
 
-    // Outlines with green hatching
+    // Outlines with hatching
     const polygons: any[] = items.map((it) => {
+      // A thin black edge under the yellow border keeps it visible on white and on pictures
+      if (it.isPlot) L.polygon(it.ring.map(toLL), { color: "#000", weight: 5.6, fill: false, interactive: false, pane: "rmShapes" }).addTo(layer);
       const poly = L.polygon(it.ring.map(toLL), {
-        color: it.outline,
-        weight: it.isPlot ? 2.2 : 1.6,
+        color: it.isPlot ? PLOT_BORDER : it.outline,
+        weight: it.isPlot ? 3 : 1.6,
         fillOpacity: 1,
         interactive: false,
         pane: "rmShapes",
       }).addTo(layer);
       const el: SVGElement | undefined = poly.getElement();
       if (el) {
-        ensureHatchPattern(el.ownerSVGElement);
-        el.setAttribute("fill", `url(#${GREEN_HATCH_ID})`);
+        // The proposed site is hatched in red, landmark areas in green (like on a hand drawn location plan)
+        if (it.isPlot) {
+          el.setAttribute("fill", `url(#${ensurePattern(el.ownerSVGElement, "diag", "#dc2626")})`);
+        } else {
+          ensureHatchPattern(el.ownerSVGElement);
+          el.setAttribute("fill", `url(#${GREEN_HATCH_ID})`);
+        }
       }
       return poly;
     });
@@ -468,22 +570,69 @@ export default function LeafletMap({
         shift: "translate(-50%,-50%)",
         font: `800 ${MAP_FONT_PX.small + 1}px/1.2 Arial,sans-serif`,
         halo: TEXT_HALO_WHITE,
+        extraStyle: LABEL_PLATE,
       });
       addHtmlMarker(L, layer, t.at, html);
     });
 
-    // Lines drawn by hand: black lines, the one being drawn dashed
-    (lines?.items || []).forEach((line) => {
-      if (line.length >= 2) L.polyline(line.map(toLL), { color: "#000", weight: 2.2, interactive: false, pane: "rmShapes" }).addTo(layer);
-    });
-    const lineDraft = lines?.draw?.active ? lines.draw.draft : [];
-    if (lineDraft.length > 0) {
-      if (lineDraft.length >= 2) L.polyline(lineDraft.map(toLL), { color: "#000", weight: 2, dashArray: "6 4", interactive: false, pane: "rmShapes" }).addTo(layer);
-      lineDraft.forEach((p, i) =>
+    // Objects drawn with the CAD tools
+    const drawCad = (o: CadObject, preview = false) => {
+      const weight = lineWeightPx(o.style.weightMm);
+      const selected = !preview && (cad?.selectedIds || []).includes(o.id);
+      const color = o.style.color;
+      const dash = preview ? "6 4" : dashArrayFor(o.style.lineType, weight);
+
+      if (o.kind === "text") {
+        const size = o.textSizePx ?? 13;
+        const html = mapLabelHtml(textLines(o.text || "", o.wrapPx, size).join("\n"), {
+          shift: `translate(-50%,-50%) rotate(${(o.angleDeg ?? 0).toFixed(1)}deg)`,
+          font: `${o.bold ? 800 : 400} ${size}px/1.2 '${o.font || "Arial"}',sans-serif`,
+          color,
+          halo: TEXT_HALO_WHITE,
+          extraStyle: `background:#fff;padding:1px 3px;white-space:pre;text-align:center;${selected ? "outline:1.5px dashed #2563eb" : ""}`,
+        });
+        addHtmlMarker(L, layer, o.pts[0], html);
+        return;
+      }
+
+      const closed = o.kind === "rect" || o.kind === "circle" || (o.kind === "polyline" && !!o.closed);
+      const options = { color, weight, dashArray: dash, lineCap: "butt", lineJoin: "miter", interactive: false, pane: "rmShapes", fill: closed && o.style.hatch !== "none", fillOpacity: 1 };
+      const outline = o.kind === "circle" ? [] : o.pts.map(toLL);
+      if (selected) {
+        const halo = { color: "#2563eb", weight: weight + 7, opacity: 0.35, interactive: false, pane: "rmShapes", className: "no-print", fill: false };
+        if (o.kind === "circle") L.circle(toLL(o.pts[0]), { ...halo, radius: o.radiusM ?? 0 }).addTo(layer);
+        else if (closed) L.polygon(outline, halo).addTo(layer);
+        else L.polyline(outline, halo).addTo(layer);
+      }
+      const shape =
+        o.kind === "circle"
+          ? L.circle(toLL(o.pts[0]), { ...options, radius: o.radiusM ?? 0 })
+          : closed
+          ? L.polygon(outline, options)
+          : L.polyline(outline, options);
+      shape.addTo(layer);
+
+      // Hatching: lines at an angle, crossed lines or a solid fill
+      const hatch = o.style.hatch;
+      const element = shape.getElement?.() as SVGElement | undefined;
+      if (closed && hatch !== "none" && element) {
+        if (hatch === "solid") {
+          element.setAttribute("fill", o.style.hatchColor);
+          element.setAttribute("fill-opacity", "0.35");
+        } else {
+          const id = ensurePattern(element.ownerSVGElement, hatch, o.style.hatchColor);
+          element.setAttribute("fill", `url(#${id})`);
+        }
+      }
+    };
+    (cad?.objects || []).forEach((o) => drawCad(o));
+    if (cad?.draft) {
+      if (cad.draft.preview) drawCad(cad.draft.preview, true);
+      cad.draft.points.forEach((p, i, all) =>
         L.circleMarker([p.lat, p.lng], {
-          radius: i === lineDraft.length - 1 ? 6 : 3,
+          radius: i === all.length - 1 ? 5 : 3,
           color: "#000",
-          fillColor: i === lineDraft.length - 1 ? "#16a34a" : "#fff",
+          fillColor: i === all.length - 1 ? "#16a34a" : "#fff",
           fillOpacity: 1,
           weight: 2,
           interactive: false,
@@ -570,101 +719,303 @@ export default function LeafletMap({
       });
     }
 
-    // Names and boundary texts depend on the zoom (pixel sizes), so they are rebuilt after every zoom
+    // Every text that this map adds is placed by one routine, in this order of importance: plot name, the four boundary
+    // texts, landmark names, names written by hand, route distance, main road name. A text is never put on another text, on
+    // an outline or on a block of the sheet; a text that finds no free place is left out (only the names of the plot and of
+    // landmarks are pushed further out, because they must always be shown). All sizes are in pixels, so this runs again after
+    // every zoom.
     const nameGroup = L.layerGroup().addTo(layer);
     const boundaryGroup = L.layerGroup().addTo(layer);
+    const leaderGroup = L.layerGroup().addTo(layer);
 
     const toPx = (ring: LatLng[]): PxPoint[] =>
       ring.map((p) => {
         const pt = map.latLngToLayerPoint([p.lat, p.lng]);
         return { x: pt.x, y: pt.y };
       });
+    const toLatLng = (x: number, y: number): LatLng => {
+      const p = map.layerPointToLatLng([x, y]);
+      return { lat: p.lat, lng: p.lng };
+    };
+    const boundsOf = (px: PxPoint[]): LabelRect => {
+      const xs = px.map((p) => p.x);
+      const ys = px.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
+    };
+    // Points along a polyline (pixels), every `every` pixels, with the direction of the line at that point
+    const samplesAlong = (line: PxPoint[], every: number) => {
+      const out: { x: number; y: number; dx: number; dy: number }[] = [];
+      for (let i = 1; i < line.length; i++) {
+        const dx = line[i].x - line[i - 1].x;
+        const dy = line[i].y - line[i - 1].y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) continue;
+        for (let d = every / 2; d < len; d += every) out.push({ x: line[i - 1].x + (dx / len) * d, y: line[i - 1].y + (dy / len) * d, dx: dx / len, dy: dy / len });
+      }
+      return out;
+    };
 
     const rebuildLabels = () => {
       nameGroup.clearLayers();
       boundaryGroup.clearLayers();
-      const obstacles: LabelRect[] = [];
-      const plotCentre = plotRing ? pxCentroid(toPx(plotRing)) : null;
+      leaderGroup.clearLayers();
+      const fs = (px: number) => px * (textScale ?? 1);
 
-      // Names stay inside their outline: the font follows the size of the outline on screen
-      items.forEach((it) => {
-        const px = toPx(it.ring);
-        let label = it.labels[0];
+      // Visible part of the map, in the same pixel system as the outlines
+      const size = map.getSize();
+      const origin = map.containerPointToLayerPoint([0, 0]);
+      const area: LabelRect = { x: origin.x + size.x / 2, y: origin.y + size.y / 2, w: size.x, h: size.y };
+
+      // Everything that texts must keep away from: blocks of the sheet, names written by hand, landmark outlines
+      const placed: LabelRect[] = [];
+      (keepOut || []).forEach((r) => {
+        const c = map.containerPointToLayerPoint([r.x, r.y]);
+        placed.push({ x: c.x, y: c.y, w: r.w, h: r.h });
+      });
+      (cad?.objects || []).filter((o) => o.kind === "text").forEach((o) => {
+        const c = map.latLngToLayerPoint([o.pts[0].lat, o.pts[0].lng]);
+        const size = o.textSizePx ?? 13;
+        const block = textBlockSize(textLines(o.text || "", o.wrapPx, size), size);
+        placed.push(turnedBox(c.x, c.y, block.w, block.h, o.angleDeg ?? 0));
+      });
+      (texts?.items || []).forEach((t) => {
+        const c = map.latLngToLayerPoint([t.at.lat, t.at.lng]);
+        placed.push({ x: c.x, y: c.y, w: measureText(t.text, fs(MAP_FONT_PX.small) + 1) + 6, h: fs(MAP_FONT_PX.small) + 6 });
+      });
+      const outlines = items.map((it) => ({ it, px: toPx(it.ring) }));
+      const plotOutline = outlines.find((o) => o.it.isPlot);
+      outlines.filter((o) => !o.it.isPlot).forEach((o) => placed.push(boundsOf(o.px)));
+
+      // Lines that texts must not lie on: the roads that the topo map has drawn (with their width), the main road, the route,
+      // drawn lines and the outlines of the landmarks and of the plot. Each text keeps off the lines that matter to it: a text
+      // beside the route or the main road may stand on that road itself, the boundary texts may not touch the plot edge they
+      // belong to.
+      const pxLine = (pts: LatLng[]) => toPx(pts);
+      const roadObstacles: { pts: PxPoint[]; half: number }[] = [];
+      const topo = glLayerRef.current?.getMaplibreMap?.();
+      if (topo && base === "topo") {
+        const layersNow = ROAD_LAYER_IDS.filter((id) => topo.getLayer(id));
+        if (layersNow.length > 0) {
+          const glZoom = Math.max(topo.getZoom(), 10);
+          topo.queryRenderedFeatures({ layers: layersNow }).forEach((f: any) => {
+            const parts: number[][][] = f.geometry.type === "LineString" ? [f.geometry.coordinates] : f.geometry.type === "MultiLineString" ? f.geometry.coordinates : [];
+            const half = ((ROAD_WIDTH_AT_14[f.properties?.class] ?? 0.7) * 2 ** (glZoom - 14) + 2) / 2 + 2;
+            parts.forEach((part) => roadObstacles.push({ pts: part.map(([lng, lat]) => { const q = map.latLngToLayerPoint([lat, lng]); return { x: q.x, y: q.y }; }), half }));
+          });
+        }
+      }
+      const mainRoadObstacles = (mainRoad?.lines || []).map((line) => ({ pts: pxLine(line), half: 6 }));
+      const routeObstacle = (route?.points || []).length >= 2 ? [{ pts: pxLine(route!.points), half: 4 }] : [];
+      const drawnObstacles = (cad?.objects || [])
+        .filter((o) => o.kind !== "text")
+        .map((o) => ({ pts: pxLine(objectPolyline(o)), half: lineWeightPx(o.style.weightMm) / 2 + 2 }))
+        .filter((l) => l.pts.length >= 2);
+      const landmarkObstacles = outlines.filter((o) => !o.it.isPlot).map((o) => ({ pts: [...o.px, o.px[0]], half: 2 }));
+      const plotObstacle = plotOutline ? [{ pts: [...plotOutline.px, plotOutline.px[0]], half: 3 }] : [];
+      const blockedBy = (groups: { pts: PxPoint[]; half: number }[][]) => (box: LabelRect) =>
+        groups.some((group) => group.some((line) => lineTouchesBox(line.pts, line.half, box)));
+      // Boundary texts: roads, main road, route, drawn lines, landmarks (not their own plot edge)
+      const blockedBoundary = blockedBy([roadObstacles, mainRoadObstacles, routeObstacle, drawnObstacles, landmarkObstacles]);
+      // Names of sites and landmarks, texts in shapes: everything
+      const blockedAll = blockedBy([roadObstacles, mainRoadObstacles, routeObstacle, drawnObstacles, landmarkObstacles, plotObstacle]);
+      // Distance along the route: may stand on the road that the route follows
+      const blockedRouteText = blockedBy([drawnObstacles, landmarkObstacles, plotObstacle]);
+      // Name of the main road: may stand on that road
+      const blockedRoadName = blockedBy([routeObstacle, drawnObstacles, landmarkObstacles, plotObstacle]);
+
+      // 1. Names of the plot and of the landmarks: inside the outline when they fit, otherwise beside it
+      const placeName = (o: (typeof outlines)[number]) => {
+        const fullName = o.it.labels[0];
+        let label = fullName;
         let fit = null as ReturnType<typeof fitLabelInRing>;
-        for (const candidate of it.labels) {
-          fit = fitLabelInRing(px, measureText(candidate, 100) / 100, { maxFont: NAME_MAX_FONT, minFont: NAME_MIN_FONT });
+        for (const candidate of o.it.labels) {
+          fit = fitLabelInRing(o.px, measureText(candidate, 100) / 100, { maxFont: fs(NAME_MAX_FONT), minFont: fs(NAME_MIN_FONT) });
           label = candidate;
           if (fit) break;
         }
-        if (!fit) {
-          // The name does not fit inside the outline: it is written right above it, so it is never lost
-          const fullName = it.labels[0];
-          const topPoint = px.reduce((a, b) => (b.y < a.y ? b : a));
-          const centreX = px.reduce((sum, p) => sum + p.x, 0) / px.length;
-          const outsideAnchor = map.layerPointToLatLng([centreX, topPoint.y]);
-          const outsideFont = MAP_FONT_PX.small + 1;
-          const outsideHtml = mapLabelHtml(fullName, {
-            shift: "translate(-50%,-100%) translateY(-3px)",
-            font: `800 ${outsideFont}px/1.2 Arial,sans-serif`,
+        if (fit) {
+          const at = toLatLng(fit.x, fit.y);
+          const html = mapLabelHtml(label, {
+            shift: `translate(-50%,-50%) rotate(${fit.angleDeg.toFixed(1)}deg)`,
+            font: `800 ${fit.fontPx.toFixed(1)}px/1 Arial,sans-serif`,
             color: LABEL_YELLOW,
             halo: TEXT_HALO_BLACK,
           });
-          addHtmlMarker(L, nameGroup, { lat: outsideAnchor.lat, lng: outsideAnchor.lng }, outsideHtml);
-          if (it.isPlot) {
-            const w = measureText(fullName, outsideFont);
-            obstacles.push({ x: centreX, y: topPoint.y - outsideFont / 2 - 3, w: w + 2, h: outsideFont + 4 });
-          }
-          return;
+          addHtmlMarker(L, nameGroup, at, html);
+          const w = (measureText(label, 100) / 100) * fit.fontPx;
+          return { x: fit.x, y: fit.y, w: Math.max(w, fit.fontPx) + 2, h: Math.max(w, fit.fontPx) * 0.6 + 2 };
         }
-        const anchor = map.layerPointToLatLng([fit.x, fit.y]);
-        const html = mapLabelHtml(label, {
-          shift: `translate(-50%,-50%) rotate(${fit.angleDeg.toFixed(1)}deg)`,
-          font: `800 ${fit.fontPx.toFixed(1)}px/1 Arial,sans-serif`,
+        // Does not fit: written beside the outline, never lost
+        const font = fs(MAP_FONT_PX.small) + 1;
+        const w = measureText(fullName, font) + 6;
+        const h = font + 5;
+        const box = placeAround(boundsOf(o.px), w, h, placed, 3, 10, 12, blockedAll);
+        const html = mapLabelHtml(fullName, {
+          shift: "translate(-50%,-50%)",
+          font: `800 ${font}px/1.2 Arial,sans-serif`,
           color: LABEL_YELLOW,
           halo: TEXT_HALO_BLACK,
+          extraStyle: "background:rgba(255,255,255,0.0)",
         });
-        addHtmlMarker(L, nameGroup, { lat: anchor.lat, lng: anchor.lng }, html);
-        if (it.isPlot) {
-          const w = (measureText(label, 100) / 100) * fit.fontPx;
-          obstacles.push({ x: fit.x, y: fit.y, w: Math.max(w, fit.fontPx) + 2, h: Math.max(w, fit.fontPx) * 0.6 + 2 });
-        }
-      });
+        addHtmlMarker(L, nameGroup, toLatLng(box.x, box.y), html);
+        return box;
+      };
 
-      // Boundary texts: one text outside each side of the plot, pushed outwards until nothing overlaps
+      let plotNameBox: LabelRect | null = null;
+      if (plotOutline) {
+        plotNameBox = placeName(plotOutline);
+        placed.push(plotNameBox);
+      }
+
+      // 2. The four boundary texts, outside the four edges of the plot, parallel to them
       const boundaries = plot?.boundaries;
-      if (!plotRing || !boundaries || !plotCentre || map.getZoom() < BOUNDARY_LABEL_MIN_ZOOM) return;
-      const centre = plotCentre;
-      const px = toPx(plotRing);
-      const dirs = {
-        north: { x: 0, y: -1 },
-        east: { x: 1, y: 0 },
-        south: { x: 0, y: 1 },
-        west: { x: -1, y: 0 },
-      } as const;
+      if (plotRing && boundaries && plotOutline && map.getZoom() >= BOUNDARY_LABEL_MIN_ZOOM) {
+        const dirs = { north: { x: 0, y: -1 }, east: { x: 1, y: 0 }, south: { x: 0, y: 1 }, west: { x: -1, y: 0 } } as const;
+        const requests = (Object.keys(dirs) as (keyof typeof dirs)[]).flatMap((key) => {
+          const text = (boundaries[key] || "").trim();
+          const edge = edgeFacing(plotOutline.px, dirs[key]);
+          if (!text || !edge) return [];
+          const lines = wrapByWidth(text, fs(BOUNDARY_LABEL_MAX_WIDTH), fs(MAP_FONT_PX.fine), 4);
+          const w = Math.max(...lines.map((l) => measureText(l, fs(MAP_FONT_PX.fine)))) + 6;
+          const h = lines.length * fs(BOUNDARY_LABEL_LINE_HEIGHT) + 3;
+          return [{ key, edge, w, h, lines }];
+        });
+        const spots = placeBoundaryLabels(requests, placed, 2, 3, 80, blockedBoundary);
+        requests.forEach((r) => {
+          const spot = spots[r.key];
+          const html =
+            `<div style="position:absolute;left:0;top:0;transform:translate(-50%,-50%) rotate(${spot.angleDeg.toFixed(1)}deg);` +
+            `width:${Math.ceil(spot.textW)}px;text-align:center;white-space:nowrap;font:700 ${fs(MAP_FONT_PX.fine)}px/${fs(BOUNDARY_LABEL_LINE_HEIGHT)}px Arial,sans-serif;` +
+            `color:#000;${LABEL_PLATE};box-sizing:border-box">${r.lines.map(escapeHtml).join("<br>")}</div>`;
+          addHtmlMarker(L, boundaryGroup, toLatLng(spot.x, spot.y), html);
+          // A text that had to move away from its edge is tied to it with a thin line
+          const away = Math.hypot(spot.x - r.edge.mid.x, spot.y - r.edge.mid.y);
+          if (away > spot.textH / 2 + 8) {
+            L.polyline([[toLatLng(r.edge.mid.x, r.edge.mid.y).lat, toLatLng(r.edge.mid.x, r.edge.mid.y).lng], [toLatLng(spot.x, spot.y).lat, toLatLng(spot.x, spot.y).lng]], {
+              color: "#000",
+              weight: 0.8,
+              interactive: false,
+              pane: "rmShapes",
+            }).addTo(leaderGroup);
+          }
+          placed.push(spot.box);
+        });
+      }
 
-      const requests = (Object.keys(dirs) as (keyof typeof dirs)[]).flatMap((key) => {
-        const text = (boundaries[key] || "").trim();
-        const edge = edgeFacing(px, dirs[key]);
-        if (!text || !edge) return [];
-        const lines = wrapByWidth(text, BOUNDARY_LABEL_MAX_WIDTH, MAP_FONT_PX.fine, 4);
-        const w = Math.max(...lines.map((l) => measureText(l, MAP_FONT_PX.fine))) + 4;
-        const h = lines.length * BOUNDARY_LABEL_LINE_HEIGHT + 3;
-        return [{ key, edge, w, h, lines }];
-      });
-      const placed = placeBoundaryLabels(requests, obstacles);
+      // The plot outline itself is now taken
+      if (plotOutline) placed.push(boundsOf(plotOutline.px));
 
-      const anchor = map.layerPointToLatLng([centre.x, centre.y]);
-      requests.forEach((r) => {
-        const label = placed[r.key];
-        // Each text lies parallel to its plot edge
-        const html =
-          `<div style="position:absolute;left:0;top:0;` +
-          `transform:translate(${(label.x - centre.x).toFixed(1)}px,${(label.y - centre.y).toFixed(1)}px) translate(-50%,-50%) rotate(${label.angleDeg.toFixed(1)}deg);` +
-          `width:${Math.ceil(label.textW)}px;text-align:center;white-space:nowrap;font:700 ${MAP_FONT_PX.fine}px/${BOUNDARY_LABEL_LINE_HEIGHT}px Arial,sans-serif;` +
-          `color:#000;${TEXT_HALO_WHITE}">${r.lines.map(escapeHtml).join("<br>")}</div>`;
-        addHtmlMarker(L, boundaryGroup, { lat: anchor.lat, lng: anchor.lng }, html);
-      });
+      // 3. Names of the landmarks
+      outlines.filter((o) => !o.it.isPlot).forEach((o) => placed.push(placeName(o)));
+
+      // 3b. Texts written inside drawn shapes: inside the shape on a white plate (the hatching leaves room for the text, like the
+      // text mask of a CAD program), beside the shape when it is too small
+      (cad?.objects || [])
+        .filter((o) => o.kind !== "text" && o.text && (o.kind === "rect" || o.kind === "circle" || o.closed))
+        .forEach((o) => {
+          const ringLL = o.kind === "circle" ? circlePolygon(o.pts[0], o.radiusM ?? 0) : o.pts;
+          const px = toPx(ringLL);
+          const size = o.textSizePx ?? 13;
+          const family = `'${o.font || "Arial"}',sans-serif`;
+          const weight = o.bold ? 800 : 400;
+          const plate = "background:#fff;padding:1px 3px";
+          const fit = fitLabelInRing(px, measureText(o.text || "", 100) / 100, { maxFont: size, minFont: 6 });
+          if (fit) {
+            const html = mapLabelHtml(o.text || "", {
+              shift: `translate(-50%,-50%) rotate(${fit.angleDeg.toFixed(1)}deg)`,
+              font: `${weight} ${fit.fontPx.toFixed(1)}px/1.1 ${family}`,
+              extraStyle: plate,
+            });
+            addHtmlMarker(L, nameGroup, toLatLng(fit.x, fit.y), html);
+            const w = (measureText(o.text || "", 100) / 100) * fit.fontPx;
+            placed.push(turnedBox(fit.x, fit.y, w + 6, fit.fontPx + 4, fit.angleDeg));
+            return;
+          }
+          const w = measureText(o.text || "", size) + 8;
+          const h = size + 6;
+          const box = placeAround(boundsOf(px), w, h, placed, 3, 10, 12, blockedAll);
+          const html = mapLabelHtml(o.text || "", { shift: "translate(-50%,-50%)", font: `${weight} ${size}px/1.1 ${family}`, extraStyle: plate });
+          addHtmlMarker(L, nameGroup, toLatLng(box.x, box.y), html);
+          placed.push(box);
+        });
+
+      // 4. Route distance, parallel to the longest stretch of the route, beside it
+      const routePoints = route?.points || [];
+      if (routePoints.length >= 2) {
+        const meters = Math.round(routeLengthMeters(routePoints));
+        if (meters >= MIN_ROUTE_LABEL_M) {
+          const text = `APPROX. ${meters} METER`;
+          const w = measureText(text, fs(MAP_FONT_PX.fine)) + 6;
+          const h = fs(MAP_FONT_PX.fine) + 4;
+          const px = toPx(routePoints);
+          const stretches = px
+            .slice(1)
+            .map((q, i) => ({ a: px[i], b: q, len: Math.hypot(q.x - px[i].x, q.y - px[i].y) }))
+            .sort((x, y) => y.len - x.len)
+            .slice(0, 5);
+          const candidates = stretches.flatMap(({ a, b, len }) => {
+            if (len < 20) return [];
+            const ux = (b.x - a.x) / len;
+            const uy = (b.y - a.y) / len;
+            const angle = readableAngle((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI);
+            return [0.5, 0.3, 0.7].flatMap((t) =>
+              [1, -1].map((side) => {
+                const x = a.x + (b.x - a.x) * t - uy * side * (h / 2 + LINE_LABEL_GAP_PX);
+                const y = a.y + (b.y - a.y) * t + ux * side * (h / 2 + LINE_LABEL_GAP_PX);
+                return { x, y, angle, box: turnedBox(x, y, w, h, angle) };
+              })
+            );
+          });
+          const spot = firstFreeCandidate(candidates, placed, area, blockedRouteText);
+          if (spot) {
+            const html = mapLabelHtml(text, {
+              shift: `translate(-50%,-50%) rotate(${spot.angle.toFixed(1)}deg)`,
+              font: `700 ${fs(MAP_FONT_PX.fine)}px/1.3 Arial,sans-serif`,
+              extraStyle: LABEL_PLATE,
+            });
+            addHtmlMarker(L, nameGroup, toLatLng(spot.x, spot.y), html);
+            placed.push(spot.box);
+          }
+        }
+      }
+
+      // 5. Name of the main road, parallel to the road, on the free stretch nearest to where it was put first
+      if (mainRoad?.label && mainRoad.lines.length > 0) {
+        const { text, at } = mainRoad.label;
+        const font = fs(MAP_FONT_PX.small);
+        const w = measureText(text, font) + 6;
+        const h = font + 4;
+        const anchor = map.latLngToLayerPoint([at.lat, at.lng]);
+        const candidates = mainRoad.lines
+          .flatMap((line) => samplesAlong(toPx(line), 26))
+          .sort((p, q) => Math.hypot(p.x - anchor.x, p.y - anchor.y) - Math.hypot(q.x - anchor.x, q.y - anchor.y))
+          .slice(0, 150)
+          .flatMap((p) => {
+            const angle = readableAngle((Math.atan2(p.dy, p.dx) * 180) / Math.PI);
+            return [1, -1].map((side) => {
+              const x = p.x - p.dy * side * (h / 2 + 7);
+              const y = p.y + p.dx * side * (h / 2 + 7);
+              return { x, y, angle, box: turnedBox(x, y, w, h, angle) };
+            });
+          });
+        const spot = firstFreeCandidate(candidates, placed, area, blockedRoadName);
+        if (spot) {
+          const html = mapLabelHtml(text, {
+            shift: `translate(-50%,-50%) rotate(${spot.angle.toFixed(1)}deg)`,
+            font: `800 ${font}px/1.2 Arial,sans-serif`,
+            extraStyle: LABEL_PLATE,
+          });
+          addHtmlMarker(L, nameGroup, toLatLng(spot.x, spot.y), html);
+          placed.push(spot.box);
+        }
+      }
     };
+
+    relabelRef.current = rebuildLabels;
 
     // When zoomed far out the plot is only a few pixels wide, so a red dot marks the site
     const dotAt = plotRing ? ringCenter(plotRing) : site;
@@ -689,7 +1040,8 @@ export default function LeafletMap({
     return () => {
       map.off("zoomend", syncZoomItems);
     };
-  }, [ready, site.lat, site.lng, plot?.ring, plot?.label, plot?.boundaries, plot?.edit?.active, plot?.draw?.active, plot?.draw?.draft, landmarks?.items, lines?.items, lines?.draw?.active, lines?.draw?.draft, texts?.items]);
+  }, [ready, site.lat, site.lng, plot?.ring, plot?.label, plot?.boundaries, plot?.edit?.active, plot?.draw?.active, plot?.draw?.draft, landmarks?.items, cad?.objects, cad?.selectedIds, cad?.draft, texts?.items,
+    route?.points, mainRoad?.lines, mainRoad?.label, keepOut, textScale]);
 
   // Route polyline, end arrow and distance label
   useEffect(() => {
@@ -721,23 +1073,205 @@ export default function LeafletMap({
       const bearing = bearingDeg(pts[pts.length - 2], last);
       const arrowHtml = `<div style="transform:rotate(${bearing}deg);width:0;height:0"><svg width="18" height="18" viewBox="0 0 18 18" style="display:block;transform:translate(-9px,-9px)"><path d="M9 1 L16 16 L9 12 L2 16 Z" fill="${ROUTE_COLOR}"/></svg></div>`;
       addHtmlMarker(L, layer, last, arrowHtml);
-
-      const meters = Math.round(routeLengthMeters(pts));
-      if (meters >= MIN_ROUTE_LABEL_M) {
-        // The distance runs parallel to the route, just beside it
-        const mid = routeLabelInfo(pts);
-        const labelHtml = mapLabelHtml(`APPROX. ${meters} METER`, {
-          shift: `translate(-50%,-50%) rotate(${readableAngle(mid.bearing - 90).toFixed(1)}deg) translateY(${-LINE_LABEL_GAP_PX}px)`,
-          font: `700 ${MAP_FONT_PX.fine}px/1.3 Arial,sans-serif`,
-          extraStyle: "background:rgba(255,255,255,0.85);padding:0 3px",
-        });
-        addHtmlMarker(L, layer, mid.point, labelHtml);
-      }
     }
   }, [ready, route?.points, route?.drawing]);
 
+  // Moving the plot with one finger or the mouse, and turning it with two fingers (editor, while the plot is being fixed).
+  // Dragging elsewhere on the map still moves the map; the handles of the plot keep working.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !plot?.edit?.active) return;
+    const el: HTMLElement = map.getContainer();
+    const toPx = (p: LatLng): PxPoint => {
+      const q = map.latLngToLayerPoint([p.lat, p.lng]);
+      return { x: q.x, y: q.y };
+    };
+    const pointers = new Map<number, PxPoint>();
+    let ring: PxPoint[] = [];
+    let base: { ring: PxPoint[]; centre: PxPoint; mid: PxPoint; angle: number } | null = null;
+    let gesture = false;
+    let lastSent = 0;
+    const wasDragging = map.dragging?.enabled?.();
+    const wasPinching = map.touchZoom?.enabled?.();
+    const touchAction = el.style.touchAction;
+    el.style.touchAction = "none";
+
+    const middle = () => {
+      const v = [...pointers.values()];
+      return { x: v.reduce((a, p) => a + p.x, 0) / v.length, y: v.reduce((a, p) => a + p.y, 0) / v.length };
+    };
+    const twist = () => {
+      const v = [...pointers.values()];
+      return v.length >= 2 ? Math.atan2(v[1].y - v[0].y, v[1].x - v[0].x) : 0;
+    };
+    const rebase = () => {
+      const cx = ring.reduce((a, p) => a + p.x, 0) / ring.length;
+      const cy = ring.reduce((a, p) => a + p.y, 0) / ring.length;
+      base = { ring: ring.map((p) => ({ ...p })), centre: { x: cx, y: cy }, mid: middle(), angle: twist() };
+    };
+    const send = (final: boolean) => {
+      if (!base) return;
+      const now = performance.now();
+      if (!final && now - lastSent < 50) return;
+      lastSent = now;
+      const turn = pointers.size >= 2 ? twist() - base.angle : 0;
+      const m = middle();
+      const cos = Math.cos(turn);
+      const sin = Math.sin(turn);
+      ring = base.ring.map((p) => {
+        const rx = p.x - base!.centre.x;
+        const ry = p.y - base!.centre.y;
+        return { x: base!.centre.x + rx * cos - ry * sin + (m.x - base!.mid.x), y: base!.centre.y + rx * sin + ry * cos + (m.y - base!.mid.y) };
+      });
+      plotRef.current?.edit?.onChange(
+        ring.map((p) => {
+          const ll = map.layerPointToLatLng([p.x, p.y]);
+          return { lat: ll.lat, lng: ll.lng };
+        })
+      );
+    };
+    const finish = () => {
+      if (!gesture) return;
+      send(true);
+      gesture = false;
+      base = null;
+      if (wasDragging) map.dragging.enable();
+      if (wasPinching) map.touchZoom.enable();
+    };
+
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if ((e.target as HTMLElement).closest?.(".rm-h-vertex, .rm-h-mid, .rm-h-move, .leaflet-control")) return;
+      const lp = map.mouseEventToLayerPoint(e);
+      const pt = { x: lp.x, y: lp.y };
+      if (!gesture) {
+        const current = plotRef.current?.ring;
+        if (!current || current.length < 3) return;
+        ring = current.map(toPx);
+        // The plot is small on the sheet, so a touch a little outside its outline also takes it
+        if (distanceToPolygonPx(pt, ring) > PLOT_GRAB_PX) return;
+        gesture = true;
+        map.dragging?.disable?.();
+        map.touchZoom?.disable?.();
+      }
+      pointers.set(e.pointerId, pt);
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // The pointer is already gone
+      }
+      rebase();
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!gesture || !pointers.has(e.pointerId)) return;
+      const lp = map.mouseEventToLayerPoint(e);
+      pointers.set(e.pointerId, { x: lp.x, y: lp.y });
+      send(false);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (pointers.size === 0) finish();
+      else {
+        // One finger is left: the plot goes on from where it is
+        send(true);
+        rebase();
+      }
+    };
+    el.addEventListener("pointerdown", onDown, true);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+    return () => {
+      el.removeEventListener("pointerdown", onDown, true);
+      el.removeEventListener("pointermove", onMove);
+      el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+      pointers.clear();
+      finish();
+      el.style.touchAction = touchAction;
+    };
+  }, [ready, plot?.edit?.active]);
+
+  // Handles of the selected drawn object: corners, middles of sides, radius and a move handle. They are dragged with the
+  // mouse or a finger; while dragging, a dashed outline shows the result, and the object changes when the handle is let go.
+  useEffect(() => {
+    const L = window.L;
+    const map = mapRef.current;
+    const edit = cad?.edit;
+    if (!ready || !L || !map || !edit?.object || cad?.draft) return;
+    const group = L.layerGroup().addTo(map);
+    let ghost: any = null;
+    const showGhost = (o: CadObject) => {
+      if (ghost) group.removeLayer(ghost);
+      ghost = null;
+      if (o.kind === "text") return;
+      const style = { color: "#2563eb", weight: 1.5, dashArray: "5 4", interactive: false, className: "no-print", fill: false };
+      ghost = o.kind === "circle" ? L.circle(toLL(o.pts[0]), { ...style, radius: o.radiusM ?? 0 }) : L.polyline(objectPolyline(o).map(toLL), style);
+      ghost.addTo(group);
+    };
+    const look: Record<string, string> = {
+      vertex: "width:14px;height:14px;margin:-7px 0 0 -7px;background:#fff;border:2px solid #2563eb;",
+      mid: "width:11px;height:11px;margin:-5px 0 0 -5px;background:#2563eb;border:2px solid #fff;border-radius:50%;",
+      radius: "width:14px;height:14px;margin:-7px 0 0 -7px;background:#f59e0b;border:2px solid #fff;transform:rotate(45deg);",
+      move: "width:22px;height:22px;margin:-11px 0 0 -11px;background:#2563eb;color:#fff;border:2px solid #fff;border-radius:50%;font:700 13px/18px Arial;text-align:center;",
+      rotate: "width:22px;height:22px;margin:-11px 0 0 -11px;background:#16a34a;color:#fff;border:2px solid #fff;border-radius:50%;font:700 14px/18px Arial;text-align:center;",
+    };
+    const metersPerPx = (156543.03392 * Math.cos((edit.object.pts[0].lat * Math.PI) / 180)) / 2 ** map.getZoom();
+    gripsOf(edit.object, metersPerPx).forEach((grip) => {
+      const html = `<div class="rm-g-${grip.kind}" style="position:absolute;left:0;top:0;box-sizing:border-box;${look[grip.kind]}">${grip.kind === "move" ? "✥" : grip.kind === "rotate" ? "↻" : ""}</div>`;
+      const marker = L.marker(toLL(grip.pos), {
+        draggable: true,
+        keyboard: false,
+        zIndexOffset: 2000,
+        icon: L.divIcon({ className: "no-print", html, iconSize: [0, 0] }),
+      }).addTo(group);
+      const where = () => {
+        const ll = marker.getLatLng();
+        return { lat: ll.lat, lng: ll.lng };
+      };
+      marker.on("drag", () => showGhost(grip.apply(where())));
+      marker.on("dragend", () => cadEditRef.current?.onChange(grip.apply(where())));
+    });
+    return () => {
+      map.removeLayer(group);
+    };
+  }, [ready, cad?.edit?.object, cad?.draft]);
+
+  // Satellite picture under the drawing (a tracing aid of the editor): the drawing turns transparent, so the roads, houses and
+  // ponds of the picture can be seen and checked, and drawn over with the CAD tools. Not printed.
+  useEffect(() => {
+    const L = window.L;
+    const map = mapRef.current;
+    if (!ready || !L || !map || tile !== "street" || base !== "topo") return;
+    const gl = glLayerRef.current?.getMaplibreMap?.();
+    if (gl) applyUnderlayPaint(gl, !!underlay, mapStyle === "layout");
+    if (!underlay) return;
+    let cancelled = false;
+    const layers: any[] = [];
+    if (!map.getPane("rmUnderlay")) map.createPane("rmUnderlay").style.zIndex = "150";
+    bestSatelliteZoom(site.lat, site.lng).then((nativeZoom) => {
+      if (cancelled || !mapRef.current) return;
+      const common = { pane: "rmUnderlay", maxZoom: MAX_MAP_ZOOM, maxNativeZoom: nativeZoom };
+      [
+        L.tileLayer(SATELLITE_TILES, common),
+        L.tileLayer(SATELLITE_ROAD_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }),
+        L.tileLayer(SATELLITE_PLACE_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }),
+      ].forEach((layer) => {
+        layer.addTo(mapRef.current);
+        layers.push(layer);
+      });
+    });
+    return () => {
+      cancelled = true;
+      layers.forEach((layer) => map.removeLayer(layer));
+    };
+  }, [ready, underlay, base, mapStyle, glStatus, tile]);
+
   // Cursor feedback while drawing / adding landmarks / picking the main road / drawing the plot
-  const picking = !!route?.drawing || !!landmarks?.adding || !!texts?.adding || !!mainRoad?.picking || !!plot?.draw?.active || !!lines?.draw?.active;
+  const picking = !!route?.drawing || !!landmarks?.adding || !!texts?.adding || !!mainRoad?.picking || !!plot?.draw?.active || !!pointPick?.active;
   useEffect(() => {
     if (!ready || !mapRef.current) return;
     mapRef.current.getContainer().style.cursor = picking ? "crosshair" : "";
@@ -776,9 +1310,11 @@ export default function LeafletMap({
 
   return (
     <>
+      {tile === "street" && base === "tiles" && <style>{".rm-street-gray .leaflet-tile-pane { filter: grayscale(1) contrast(1.1); }"}</style>}
+      {tile === "satellite" && <style>{".rm-sat-map .leaflet-tile-pane { filter: contrast(1.12) saturate(1.15) brightness(1.04); }"}</style>}
       <div
         ref={containerRef}
-        className={tile === "street" && base === "tiles" ? "rm-street-gray" : undefined}
+        className={tile === "satellite" ? "rm-sat-map" : tile === "street" && base === "tiles" ? "rm-street-gray" : undefined}
         style={{ position: "absolute", inset: 0, zIndex: 0, background: tile === "street" ? "#fff" : "#e5e7eb" }}
       />
       {chipText && tile === "street" && base !== "tiles" && (

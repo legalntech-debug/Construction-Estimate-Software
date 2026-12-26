@@ -17,7 +17,12 @@ const store = (key: string, value: string | null) => {
   }
 };
 
-export default function PhotoUploader() {
+interface PhotoUploaderProps {
+  // Called with the khasra image whenever it changes (the editor shows it on the location plan, like the sheet does)
+  onInsetChange?: (image: string | null) => void;
+}
+
+export default function PhotoUploader({ onInsetChange }: PhotoUploaderProps) {
   const [photos, setPhotos] = useState<string[]>([]);
   const [inset, setInset] = useState<string | null>(null);
 
@@ -25,9 +30,11 @@ export default function PhotoUploader() {
     try {
       const savedPhotos = sessionStorage.getItem(PHOTOS_STORAGE_KEY);
       if (savedPhotos) setPhotos(JSON.parse(savedPhotos));
-      setInset(sessionStorage.getItem(INSET_STORAGE_KEY));
+      const savedInset = sessionStorage.getItem(INSET_STORAGE_KEY);
+      setInset(savedInset);
+      onInsetChange?.(savedInset);
     } catch {}
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addPhoto = async (file?: File) => {
     if (!file || photos.length >= MAX_PHOTOS) return;
@@ -52,6 +59,7 @@ export default function PhotoUploader() {
       const url = await compressImageFile(file);
       setInset(url);
       store(INSET_STORAGE_KEY, url);
+      onInsetChange?.(url);
     } catch {
       alert("Could not read the selected image. Please try another file.");
     }
@@ -87,7 +95,7 @@ export default function PhotoUploader() {
             {inset && (
               <div className="relative border border-black">
                 <img src={inset} alt="Khasra map" className="h-24 w-auto block" />
-                <button onClick={() => { setInset(null); store(INSET_STORAGE_KEY, null); }} className="absolute top-0 right-0 bg-white border border-black px-2 font-bold" title="Remove image">✕</button>
+                <button onClick={() => { setInset(null); store(INSET_STORAGE_KEY, null); onInsetChange?.(null); }} className="absolute top-0 right-0 bg-white border border-black px-2 font-bold" title="Remove image">✕</button>
               </div>
             )}
             <label className={btn}>

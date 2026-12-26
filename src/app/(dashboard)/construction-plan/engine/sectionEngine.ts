@@ -150,9 +150,11 @@ export function buildSectionContext(
   const plinthFt = num(first.plinthHeightFeet ?? first.planningSettings?.plinthHeightFeet ?? first.settings?.plinthHeightFeet, 1.5);
 
   let towerBox: SectionContext["towerBox"];
-  if (tower && tower.rooms.length) {
-    const x0 = Math.min(...tower.rooms.map((r: any) => r.x)), y0 = Math.min(...tower.rooms.map((r: any) => r.y));
-    const x1 = Math.max(...tower.rooms.map((r: any) => r.x + r.w)), y1 = Math.max(...tower.rooms.map((r: any) => r.y + r.h));
+  // v26: OPEN TERRACE (khuli chhat) tower ka hissa nahi - uski height sirf parapet ki hoti hai; box = stair + lobby + rooms + toilet/utility
+  const towerBuilt = tower ? tower.rooms.filter((r: any) => !r.isOpen && !up(r.name).includes("TERRACE") && !r.isSubRoom) : [];
+  if (tower && towerBuilt.length) {
+    const x0 = Math.min(...towerBuilt.map((r: any) => r.x)), y0 = Math.min(...towerBuilt.map((r: any) => r.y));
+    const x1 = Math.max(...towerBuilt.map((r: any) => r.x + r.w)), y1 = Math.max(...towerBuilt.map((r: any) => r.y + r.h));
     towerBox = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };       // stair core + optional tower room
   }
   const anyInfo: any = Object.values(floorData || {}).find((i: any) => Number(i?.parapetHeightFeet) > 0) || {};
@@ -359,12 +361,21 @@ function optimizeAutoU(ctx: SectionContext, cut: SectionCutDef & { axis: CutAxis
   return bestU;
 }
 
+/** v8: AUTO cut ka default: far (right / bottom) outer edge se itne ft andar. 0 = purana stair-based AUTO. */
+export const DEFAULT_CUT_FROM_FAR_EDGE_FT = 3;
+
 export function resolveCutPositionFt(cutIn: SectionCutDef, ctx: SectionContext) {
   const cut = resolveCut(cutIn, ctx);
   const vertical = cut.axis === "VERTICAL";
   const lookNeg = cut.look === "LEFT" || cut.look === "UP";
   let posInner: number;
-  if (cut.positionFt === "AUTO") {
+  if (cut.positionFt === "AUTO" && DEFAULT_CUT_FROM_FAR_EDGE_FT > 0) {
+    // v8: default section line = building ke peechhe wale (right / bottom) edge se 3 ft andar -> section me zyada hissa (rooms, stair, tower) cover hota hai
+    // far edge = LAST (top) floor ki right / bottom outer wall (tower ya neeche ki bade floor se nahi) - uske 3 ft andar
+    const topMain = ctx.main[ctx.main.length - 1];
+    const farEdge = topMain ? (vertical ? topMain.outerW : topMain.outerL) : (vertical ? ctx.outerW : ctx.outerL);
+    posInner = farEdge - DEFAULT_CUT_FROM_FAR_EDGE_FT - WALL_T;
+  } else if (cut.positionFt === "AUTO") {
     const st = ctx.main.flatMap((f) => f.stairs)[0];
     if (st) {
       const P = st.plan, fw = P.flightWidthFt, x2 = Math.max(fw, P.usedCrossFt - fw);
@@ -401,7 +412,7 @@ export function resolveCutPositionFt(cutIn: SectionCutDef, ctx: SectionContext) 
   const bad = (p: number) => ctx.main.some((f) => f.rooms.some((r: any) => {
     const e = ext(r, cut.axis); return Math.abs(p - e.u0) < 0.2 || Math.abs(p - e.u1) < 0.2;
   })) || p < 0.2 || p > lim - 0.2;
-  if (cut.positionFt !== "AUTO" && bad(posInner)) {
+  if ((cut.positionFt !== "AUTO" || DEFAULT_CUT_FROM_FAR_EDGE_FT > 0) && bad(posInner)) {
     for (const d of [0.4, -0.4, 0.8, -0.8]) if (!bad(posInner + d)) { posInner += d; nudged = true; break; }
   }
   return { posInner, posOuter: posInner + WALL_T, nudged };

@@ -2,8 +2,8 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import Link from 'next/link';
 import SystemAlerts from '@/app/components/SystemAlerts';
-import PushNotificationManager from '@/components/PushNotificationManager';
 import {
   Phone,
   PhoneOff,
@@ -25,11 +25,6 @@ import {
 } from 'lucide-react';
 
 // Local Widgets
-import AdminBroadcastWidget from '../admin-dashboard/components/AdminBroadcastWidget';
-import AdminCreateUserWidget from '../admin-dashboard/components/AdminCreateUserWidget';
-import AdminPendingApprovalsWidget from '../admin-dashboard/components/AdminPendingApprovalsWidget';
-import BusinessProfitSharingWidget from '../admin-dashboard/components/BusinessProfitSharingWidget';
-import PricingControlWidget from '../admin-dashboard/components/PricingControlWidget';
 
 type RevenueFilter = 'ALL' | 'ZERO' | 'ACTIVE' | 'INACTIVE_15D';
 type MainTab = 'users' | 'pricing';
@@ -957,26 +952,19 @@ _This is an official communication from L&T Consultant Services._`;
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={() => setShowWidgets(!showWidgets)}
-            className="px-3 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold transition-colors border border-slate-200 flex items-center gap-2"
-          >
-            {showWidgets ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            {showWidgets ? 'Hide Admin Widgets' : 'Show Admin Widgets'}
-          </button>
           <SystemAlerts type="status" message="SECURITY SECURE" />
         </div>
       </div>
 
-      {showWidgets && (
-        <div className="space-y-4 animate-in fade-in duration-200">
-          <PushNotificationManager />
-          <AdminBroadcastWidget />
-          <AdminCreateUserWidget onUserCreated={fetchAccessControlData} />
-          <AdminPendingApprovalsWidget onActionComplete={fetchAccessControlData} />
-          <BusinessProfitSharingWidget />
-        </div>
-      )}
+      {/* One place for admin tools: they live in the Admin Dashboard (no duplicate copies here) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-3 text-xs text-slate-700">
+        <span>Create user, approvals, broadcast, push, profit sharing and pricing are managed in one place: the Admin Dashboard.</span>
+        <span className="flex gap-2">
+          <Link href="/admin-dashboard#users" className="rounded-lg bg-blue-700 px-3 py-1.5 font-semibold text-white hover:bg-blue-800">Users &amp; tools</Link>
+          <Link href="/admin-dashboard#pricing" className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-semibold text-blue-800 hover:bg-blue-50">Pricing</Link>
+          <Link href="/admin-dashboard#profit" className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-semibold text-blue-800 hover:bg-blue-50">Profit sharing</Link>
+        </span>
+      </div>
 
       <div className="flex gap-1 border-b border-slate-200 overflow-x-auto">
         <button
@@ -986,14 +974,6 @@ _This is an official communication from L&T Consultant Services._`;
           }`}
         >
           <ShieldCheck size={14} /> User Management (RBAC)
-        </button>
-        <button
-          onClick={() => setActiveTab('pricing')}
-          className={`px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap flex items-center gap-2 border-b-2 ${
-            activeTab === 'pricing' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <DollarSign size={14} /> Pricing Control
         </button>
       </div>
 
@@ -1406,12 +1386,6 @@ _This is an official communication from L&T Consultant Services._`;
               </div>
             </>
           )}
-        </div>
-      )}
-
-      {activeTab === 'pricing' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-6">
-          <PricingControlWidget />
         </div>
       )}
 

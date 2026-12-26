@@ -30,5 +30,14 @@
 - Failed data loads no longer silently show ₹0; they appear in System health.
 
 ## Not touched / can be deleted
-`GatewayRevenueWidget`, `GstIncomeManagementWidget`, `AdminMisFinancialWidget` are no longer used.
+`GatewayRevenueWidget`, `GstIncomeManagementWidget` and `AdminMisFinancialWidget` were unused and have been deleted.
 Refund, Premium billing, Pricing, RBAC and Create-user widgets keep their own internals (they still use `alert()`).
+
+## v16 – merged features and speed
+- Tabs merged (old links such as `#recharges`, `#razorpay`, `#caseRefunds`, `#tools` still work):
+  Revenue = All revenue + Razorpay · Wallets & recharges = balances + recharge requests ·
+  Refunds = wallet refunds + case refunds · Users & access = users + approvals/new user + dormant + broadcast/push.
+- `/access-control` no longer repeats the admin widgets (broadcast, create user, approvals, profit sharing, pricing); it links here.
+- Data loading: estimates / service_records download only small columns (`leanSelect`), pages are fetched in parallel with retry,
+  and the last result is cached (`src/lib/dataCache.ts`) so revisiting a page shows data instantly and refreshes in the background.
+- Optional: run `supabase_admin_speed.sql` (project root) once for the indexes.

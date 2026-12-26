@@ -15,7 +15,7 @@ export default function PaymentsPage() {
   const [utrValues, setUtrValues] = useState<{ [key: string]: string }>({});
 
   const updateUtr = async (invoiceId: string, utrNo: string) => {
-    if (!utrNo) return alert("Pehle UTR number fill karein!");
+    if (!utrNo) return alert("Please enter the UTR number first!");
 
     const { error } = await supabase
       .from("invoices")
@@ -29,7 +29,7 @@ export default function PaymentsPage() {
       
       alert(`Error: ${error.message}`);
     } else {
-      alert("UTR Number successfully save ho gaya!");
+      alert("UTR number saved successfully!");
       fetchData(); 
     }
   };

@@ -1,5 +1,4 @@
-// Leaflet helpers shared by the map components: CDN loader, real-size boxes, hatch pattern, road weights.
-import { bearingDeg, haversineMeters } from "./routeMapGeo";
+// Leaflet helpers shared by the map components: CDN loader, hatch pattern, label markers.
 import type { LatLng } from "./routeMapGeo";
 import { GREEN_HATCH_ID, HATCH_GREEN, LEAFLET_VERSION } from "./constants";
 import { escapeHtml } from "./helpers";
@@ -34,25 +33,6 @@ export const loadLeaflet = (): Promise<any> => {
   });
 
   return leafletPromise;
-};
-
-
-// Where the distance text of a route goes: the middle of its longest straight stretch, and the direction of that
-// stretch (bearing, 0 = north), so the text lies parallel to the road it describes and has room to be read.
-export const routeLabelInfo = (pts: LatLng[]): { point: LatLng; bearing: number } => {
-  let best = 0;
-  let bestLen = -1;
-  for (let i = 1; i < pts.length; i++) {
-    const len = haversineMeters(pts[i - 1], pts[i]);
-    if (len > bestLen) {
-      bestLen = len;
-      best = i;
-    }
-  }
-  if (best === 0) return { point: pts[0], bearing: 0 };
-  const a = pts[best - 1];
-  const b = pts[best];
-  return { point: { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 }, bearing: bearingDeg(a, b) };
 };
 
 
@@ -98,3 +78,46 @@ export const mapLabelHtml = (
 ) =>
   `<div style="position:absolute;left:0;top:0;transform:${o.shift};white-space:nowrap;font:${o.font};` +
   `color:${o.color ?? "#000"};${o.halo ?? ""};${o.extraStyle ?? ""}">${escapeHtml(text)}</div>`;
+
+// Hatching pattern for a drawn object, created once per kind and colour in the SVG of the map; returns its id.
+// diag = lines at 45 degrees, diag2 = at 135 degrees, cross = both.
+export const ensurePattern = (svg: SVGSVGElement | null | undefined, kind: "diag" | "diag2" | "cross" | "water", color: string): string => {
+  const id = `rm-pat-${kind}-${color.replace("#", "")}`;
+  if (!svg || svg.querySelector(`#${id}`)) return id;
+  const ns = "http://www.w3.org/2000/svg";
+  const defs = document.createElementNS(ns, "defs");
+  const pattern = document.createElementNS(ns, "pattern");
+  pattern.setAttribute("id", id);
+  pattern.setAttribute("width", "7");
+  pattern.setAttribute("height", "7");
+  pattern.setAttribute("patternUnits", "userSpaceOnUse");
+  const stroke = (rotate: number) => {
+    const line = document.createElementNS(ns, "line");
+    line.setAttribute("x1", "0");
+    line.setAttribute("y1", "0");
+    line.setAttribute("x2", "0");
+    line.setAttribute("y2", "7");
+    line.setAttribute("stroke", color);
+    line.setAttribute("stroke-width", "1");
+    line.setAttribute("transform", `rotate(${rotate} 3.5 3.5)`);
+    pattern.appendChild(line);
+  };
+  if (kind === "water") {
+    // Wavy lines, the standard symbol of a pond or lake on a drawing
+    pattern.setAttribute("width", "8");
+    pattern.setAttribute("height", "8");
+    [2, 6].forEach((y) => {
+      const wave = document.createElementNS(ns, "path");
+      wave.setAttribute("d", `M0 ${y} q2 -2 4 0 t4 0`);
+      wave.setAttribute("fill", "none");
+      wave.setAttribute("stroke", color);
+      wave.setAttribute("stroke-width", "0.9");
+      pattern.appendChild(wave);
+    });
+  }
+  if (kind === "diag" || kind === "cross") stroke(45);
+  if (kind === "diag2" || kind === "cross") stroke(-45);
+  defs.appendChild(pattern);
+  svg.insertBefore(defs, svg.firstChild);
+  return id;
+};

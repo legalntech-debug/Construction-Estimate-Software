@@ -6,7 +6,9 @@ import { averageOf, findRoadSide, formatFeetInches, measureText, wrapByWidth } f
 // ---------------------------------------------------------------------------
 // PlotSketch: engineering style plot drawing.
 //  - the drawing is turned in quarter steps so that the road side is always at the bottom; the NORTH / EAST /
-//    SOUTH / WEST words (optional, off by default) follow the rotation
+//    SOUTH / WEST words follow the rotation, and a north arrow shows where north is (the sketch and the location plan
+//    do not point the same way)
+//  - the road is drawn as a strip that runs a little beyond the plot on both sides, with the road text written in it
 //  - every side with a length gets a dimension line with arrow heads and extension lines
 //  - boundary texts are wrapped by measured width and the margins are sized from the wrapped text, so no text,
 //    dimension or label overlaps another one; the view box grows to fit
@@ -29,11 +31,17 @@ const arrowHead = (tip: [number, number], toward: [number, number]) => {
   return `${tip[0]},${tip[1]} ${bx - uy * W},${by + ux * W} ${bx + uy * W},${by - ux * W}`;
 };
 
-export default function PlotSketch({ boundaries, dims }: { boundaries: Boundaries; dims: Boundaries }) {
+// Compass bearing (degrees) of each side of a north-up plot
+const SIDE_BEARING: Record<keyof Boundaries, number> = { north: 0, east: 90, south: 180, west: 270 };
+
+export default function PlotSketch({ boundaries, dims, plotAngle = 0 }: { boundaries: Boundaries; dims: Boundaries; plotAngle?: number }) {
   const FONT = 11;
   const WORD = 14;
-  // The sketch shows only the four boundary texts around the plot; set to true to print NORTH / EAST / SOUTH / WEST as well
-  const SHOW_DIRECTION_WORDS = false;
+  // NORTH / EAST / SOUTH / WEST are written outside the boundary texts
+  const SHOW_DIRECTION_WORDS = true;
+  // The road strip runs this far beyond the plot on both sides, and the north arrow gets this much room on the right
+  const ROAD_OVERHANG = 18;
+  const ARROW_SPACE = 28;
   const wordSpace = SHOW_DIRECTION_WORDS ? WORD : 0;
   const DIM_FONT = 10;
   const GAP = 13;
@@ -75,16 +83,17 @@ export default function PlotSketch({ boundaries, dims }: { boundaries: Boundarie
     const dim = dims[side];
     const hasDim = parseFloat(dim) > 0;
     const horizontal = pos % 2 === 0;
-    let lines = wrapByWidth(text, horizontal ? horizontalMax : verticalMax, FONT);
-    if (lines.length === 0) lines = [""];
-    const n = lines.length;
-    const blockLen = Math.max(...lines.map((l) => measureText(l, FONT)), SHOW_DIRECTION_WORDS ? measureText(side.toUpperCase(), WORD) : 0);
+    // The text of the road side is written in the road strip, so it is not repeated outside
+    let lines = road ? [] : wrapByWidth(text, horizontal ? horizontalMax : verticalMax, FONT);
+    if (lines.length === 0 && !road) lines = [""];
+    const n = Math.max(lines.length, 1);
+    const blockLen = Math.max(...lines.map((l) => measureText(l, FONT)), 0, SHOW_DIRECTION_WORDS ? measureText(side.toUpperCase(), WORD) : 0);
     const roadW = road ? ROAD_W : 0;
     // Distance from the plot edge to the nearest text baseline reference
     const offset0 = roadW + (hasDim ? DIM_ZONE : 0) + TEXT_GAP;
     // Total space needed outside the plot edge for road + dimension + text lines (+ direction word when shown)
     const margin = offset0 + (n - 1) * GAP + FONT + 3 + wordSpace + 4;
-    return { word: side.toUpperCase(), lines, n, road, roadW, dim, hasDim, blockLen, offset0, margin };
+    return { word: side.toUpperCase(), lines, n, road, roadW, dim, hasDim, blockLen, offset0, margin, text: text.trim().toUpperCase() };
   });
 
   // View box: plot centre plus the largest extent needed on every side
@@ -92,11 +101,14 @@ export default function PlotSketch({ boundaries, dims }: { boundaries: Boundarie
   const bottomW = S[2].blockLen;
   const leftLen = S[3].blockLen;
   const rightLen = S[1].blockLen;
-  const leftExt = Math.max(S[3].margin + w / 2, topW / 2, bottomW / 2);
-  const rightExt = Math.max(S[1].margin + w / 2, topW / 2, bottomW / 2);
-  const topExt = Math.max(S[0].margin + h / 2, leftLen / 2, rightLen / 2);
-  const bottomExt = Math.max(S[2].margin + h / 2, leftLen / 2, rightLen / 2);
-  const VB_W = leftExt + rightExt + 2 * PAD;
+  // A road strip at the top or bottom runs beyond the plot sideways, one at the left or right runs beyond it up and down
+  const roadSideways = S[0].road || S[2].road ? w / 2 + ROAD_OVERHANG + 2 : 0;
+  const roadLengthwise = S[1].road || S[3].road ? h / 2 + ROAD_OVERHANG + 2 : 0;
+  const leftExt = Math.max(S[3].margin + w / 2, topW / 2, bottomW / 2, roadSideways);
+  const rightExt = Math.max(S[1].margin + w / 2, topW / 2, bottomW / 2, roadSideways);
+  const topExt = Math.max(S[0].margin + h / 2, leftLen / 2, rightLen / 2, roadLengthwise);
+  const bottomExt = Math.max(S[2].margin + h / 2, leftLen / 2, rightLen / 2, roadLengthwise);
+  const VB_W = leftExt + rightExt + 2 * PAD + ARROW_SPACE;
   const VB_H = topExt + bottomExt + 2 * PAD;
   const cx = PAD + leftExt;
   const cy = PAD + topExt;
@@ -123,18 +135,24 @@ export default function PlotSketch({ boundaries, dims }: { boundaries: Boundarie
 
   const renderRoad = (pos: number) => {
     if (!S[pos].road) return null;
+    const O = ROAD_OVERHANG;
     const rect =
-      pos === 0 ? { x: xL, y: yT - ROAD_W, width: w, height: ROAD_W }
-      : pos === 2 ? { x: xL, y: yB, width: w, height: ROAD_W }
-      : pos === 3 ? { x: xL - ROAD_W, y: yT, width: ROAD_W, height: h }
-      : { x: xR, y: yT, width: ROAD_W, height: h };
+      pos === 0 ? { x: xL - O, y: yT - ROAD_W, width: w + 2 * O, height: ROAD_W }
+      : pos === 2 ? { x: xL - O, y: yB, width: w + 2 * O, height: ROAD_W }
+      : pos === 3 ? { x: xL - ROAD_W, y: yT - O, width: ROAD_W, height: h + 2 * O }
+      : { x: xR, y: yT - O, width: ROAD_W, height: h + 2 * O };
     const labelAt: [number, number] =
       pos === 0 ? [cx, yT - 4] : pos === 2 ? [cx, yB + ROAD_W - 4] : pos === 3 ? [xL - 4, cy] : [xR + ROAD_W - 4, cy];
     const rot = pos === 3 ? -90 : pos === 1 ? 90 : 0;
+    // The road text from the form is written in the strip; a long text gets a smaller font
+    const label = S[pos].text || "ROAD";
+    const stripLen = pos % 2 === 0 ? rect.width : rect.height;
+    const natural = measureText(label, 9);
+    const fontSize = Math.max(5.5, Math.min(9, (9 * (stripLen - 10)) / Math.max(natural, 1)));
     return (
       <g key={`road${pos}`}>
-        <rect {...rect} fill="#f3f4f6" stroke="#000" strokeWidth="1" />
-        <text transform={`translate(${labelAt[0]},${labelAt[1]})${rot ? ` rotate(${rot})` : ""}`} textAnchor="middle" fontSize="9" fontWeight="700" fill={CYAN}>ROAD</text>
+        <rect {...rect} fill="#fff" stroke="#000" strokeWidth="1" />
+        <text transform={`translate(${labelAt[0]},${labelAt[1]})${rot ? ` rotate(${rot})` : ""}`} textAnchor="middle" fontSize={fontSize} fontWeight="700" fill={CYAN}>{label}</text>
       </g>
     );
   };
@@ -201,7 +219,7 @@ export default function PlotSketch({ boundaries, dims }: { boundaries: Boundarie
         {s.lines.map((t, i) => (
           <text key={i} transform={tf(lineOut(i))} textAnchor="middle" fontSize={FONT} fontWeight="700">{t}</text>
         ))}
-        {SHOW_DIRECTION_WORDS && <text transform={tf(wordOut)} textAnchor="middle" fontSize={WORD} fontWeight="800">{s.word}</text>}
+        {SHOW_DIRECTION_WORDS && <text transform={tf(wordOut)} textAnchor="middle" fontSize={WORD} fontWeight="800" fill={CYAN}>{s.word}</text>}
       </g>
     );
   };
@@ -227,6 +245,24 @@ export default function PlotSketch({ boundaries, dims }: { boundaries: Boundarie
 
       {[0, 1, 2, 3].map(renderDim)}
       {[0, 1, 2, 3].map(renderText)}
+
+      {/* North arrow: the sketch is turned so that the road is at the bottom, so north is not always at the top */}
+      {(() => {
+        const upBearing = SIDE_BEARING[sideAt(0)] + plotAngle;
+        const turn = (((-upBearing) % 360) + 360) % 360;
+        const ax = VB_W - ARROW_SPACE / 2 - 2;
+        const ay = PAD + 22;
+        const rad = (turn * Math.PI) / 180;
+        return (
+          <g>
+            <circle cx={ax} cy={ay} r="11" fill="none" stroke="#000" strokeWidth="0.8" />
+            <g transform={`translate(${ax},${ay}) rotate(${turn})`}>
+              <path d="M0 -9 L4.5 6 L0 3 L-4.5 6 Z" fill="#000" />
+            </g>
+            <text x={ax + 17 * Math.sin(rad)} y={ay - 17 * Math.cos(rad) + 3} textAnchor="middle" fontSize="9" fontWeight="800" fill={CYAN}>N</text>
+          </g>
+        );
+      })()}
     </svg>
   );
 }

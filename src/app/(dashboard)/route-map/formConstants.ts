@@ -25,8 +25,10 @@ export const LAYOUT_KEYS: (keyof LayoutData)[] = [
   "main_road_summary",
   "main_road_lines",
   "main_road_label",
-  "manual_lines",
+  "cad_objects",
+  "route_view_auto",
   "map_texts",
+  "text_scale",
 ];
 
 // Boundary rows rendered in the form, in the order they appear on the location plan

@@ -1,3 +1,4 @@
+import { useDimsVisible } from "./dimVisibility";
 import React from "react";
 
 interface BoundaryLabelsProps {
@@ -51,6 +52,7 @@ export default function BoundaryLabels({
   roadWidth = 15,
   measurementUnit = "FEET",
 }: BoundaryLabelsProps) {
+  const dimsOn = useDimsVisible();   // v8: dimensions ON / OFF
   const formatDim = (val: number) => {
     if (measurementUnit === "METERS") {
       return `${Number(val || 0).toFixed(2)}m`;
@@ -190,17 +192,17 @@ export default function BoundaryLabels({
           ))}
         </text>
 
-        <g transform={`translate(${midX + perpX * dist}, ${midY + perpY * dist}) rotate(${angle})`}>
-          <polygon points={`${-L / 2},0 ${-L / 2 + 7},-3.5 ${-L / 2 + 7},3.5`} fill={LINE_COLOR} />
+        {dimsOn && <g transform={`translate(${midX + perpX * dist}, ${midY + perpY * dist}) rotate(${angle})`}>
+          <polygon points={`${-L / 2},0 ${-L / 2 + 10},-1.8 ${-L / 2 + 10},1.8`} fill={LINE_COLOR} />
           <line x1={-L / 2} y1="0" x2={-boxHalfWidth} y2="0" stroke={LINE_COLOR} strokeWidth="1" />
 
-          <polygon points={`${L / 2},0 ${L / 2 - 7},-3.5 ${L / 2 - 7},3.5`} fill={LINE_COLOR} />
+          <polygon points={`${L / 2},0 ${L / 2 - 10},-1.8 ${L / 2 - 10},1.8`} fill={LINE_COLOR} />
           <line x1={boxHalfWidth} y1="0" x2={L / 2} y2="0" stroke={LINE_COLOR} strokeWidth="1" />
 
           <text x="0" y="1" textAnchor="middle" dominantBaseline="middle" fill={TEXT_COLOR} style={{ fontSize: "12px", fontWeight: "bold" }}>
             {formatDim(dimVal)}
           </text>
-        </g>
+        </g>}
       </g>
     );
   };

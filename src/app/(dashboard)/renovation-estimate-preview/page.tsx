@@ -642,7 +642,7 @@ export default function RenovationEstimatePreview() {
       downloadBlob(await buildPdfBlob());
     } catch (err) {
       
-      alert("PDF nahi ban paya. Kripya dobara try karein.");
+      alert("The PDF could not be created. Please try again.");
     } finally {
       setIsPdfBusy(false);
     }
@@ -668,7 +668,7 @@ export default function RenovationEstimatePreview() {
     } catch (err: any) {
       if (err?.name !== "AbortError") {
         
-        alert("Share nahi ho paya. Kripya 'Download PDF' use karein.");
+        alert("Sharing failed. Please use 'Download PDF' instead.");
       }
     } finally {
       setIsPdfBusy(false);
@@ -791,8 +791,8 @@ export default function RenovationEstimatePreview() {
         setValidationReason(
           needsNewPayment
             ? (newPaymentReason === "EXPIRED_60_DAYS"
-                ? `⚠️ Purana estimate 60 din se zyada purana hai, isliye ye NAYA estimate maana jayega (purani Ref: ${originalRefNo || "-"}). Naya REF NO banega aur print ke liye naya payment karna hoga.`
-                : `⚠️ Customer name ya property address ${NAME_ADDRESS_CHANGE_LIMIT}% se zyada badal gaya hai, isliye ye NAYA estimate maana jayega (purani Ref: ${originalRefNo || "-"}). Naya REF NO banega aur print ke liye naya payment karna hoga.`)
+                ? `⚠️ The old estimate is more than 60 days old, so this will be treated as a NEW estimate (old Ref: ${originalRefNo || "-"}). A new REF NO will be created and a new payment is required to print.`
+                : `⚠️ Customer name or property address has changed by more than ${NAME_ADDRESS_CHANGE_LIMIT}%, so this will be treated as a NEW estimate (old Ref: ${originalRefNo || "-"}). A new REF NO will be created and a new payment is required to print.`)
             : "Note: To print this estimate, please complete the payment process."
         );
       }
@@ -1787,7 +1787,7 @@ const noticesBlock = (
         <p className="text-sm font-medium text-emerald-900">
           Ref No: <span className="font-mono font-bold">{estimate.ref_no}</span>
         </p>
-        <p className="text-xs text-emerald-800 mt-1">Ab aap niche se Print, PDF Download ya Share kar sakte hain.</p>
+        <p className="text-xs text-emerald-800 mt-1">You can now Print, Download the PDF or Share it from below.</p>
       </div>
     )}
 

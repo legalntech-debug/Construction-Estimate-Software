@@ -857,7 +857,7 @@ export default function PaymentGateway({
         )}
         {isPaid && reuseStatus?.type === "reuse_same" && (
           <div className="bg-green-100 border border-green-400 text-green-800 px-3 py-2 mb-2 rounded text-xs font-bold print:hidden">
-            ✅ Aapne is plan ke liye pehle hi pay kar diya hai (Ref: {reuseStatus.refNo}). Direct print ho jayega — koi extra charge nahi.
+            ✅ You have already paid for this plan (Ref: {reuseStatus.refNo}). It will print directly - no extra charge.
           </div>
         )}
         {isPaid && reuseStatus?.type === "reuse_minor" && (
@@ -874,7 +874,7 @@ export default function PaymentGateway({
         )}
         {reuseStatus?.type === "new" && reuseStatus.reason === "expired" && (
           <div className="bg-amber-100 border border-amber-400 text-amber-800 px-3 py-2 mb-2 rounded text-xs font-bold print:hidden">
-            ℹ️ Pichhla record {REUSE_WINDOW_DAYS} din se purana hai — naya payment lagega.
+            ℹ️ The previous record is older than {REUSE_WINDOW_DAYS} days - a new payment is required.
           </div>
         )}
         {reuseStatus?.type === "new" && reuseStatus.reason === "major_change" && (

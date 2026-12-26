@@ -692,7 +692,7 @@ export default function ExtensionEstimatePreviewPage() {
     const preventSystemPrint = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'p') {
         e.preventDefault();
-        alert("System Print disabled! Kripya software mein diye gaye 'Save & Print' button ka hi upyog karein.");
+        alert("System print is disabled! Please use the 'Save & Print' button provided in the software.");
         return false;
       }
     };

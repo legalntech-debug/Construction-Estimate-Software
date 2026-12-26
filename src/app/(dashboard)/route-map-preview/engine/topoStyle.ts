@@ -145,6 +145,8 @@ const roadWidth = (v14: number, extra = 0): any => [
 // Colours of the two looks. LINES: white ground, white roads between black edge lines, light grey houses with black
 // outlines. COLOUR: coloured ground, salmon roads, grey houses.
 interface Palette {
+  // Schematic look: houses are not drawn (only landmark areas are, with green hatching), names are bigger and capital
+  schematic: boolean;
   ground: string;
   residential: string | null;
   institution: string | null;
@@ -162,7 +164,25 @@ interface Palette {
 }
 
 const PALETTES: Record<MapStyle, Palette> = {
+  layout: {
+    schematic: true,
+    ground: "#ffffff",
+    residential: null,
+    institution: null,
+    green: null,
+    park: null,
+    water: "#f1f5f9",
+    waterLine: "#000000",
+    building: "#e4e4e4",
+    buildingOutline: "#000000",
+    casing: "#000000",
+    casingExtra: 2,
+    road: { service: "#ffffff", minor: "#ffffff", mid: "#ffffff", major: "#ffffff" },
+    path: "#000000",
+    text: "#000000",
+  },
   lines: {
+    schematic: false,
     ground: "#ffffff",
     residential: null,
     institution: null,
@@ -179,6 +199,7 @@ const PALETTES: Record<MapStyle, Palette> = {
     text: "#000000",
   },
   colour: {
+    schematic: false,
     ground: "#ffffff",
     residential: "#f6f2ec",
     institution: "#efeaf3",
@@ -203,7 +224,46 @@ const ROADS: { id: "service" | "minor" | "mid" | "major"; classes: string[]; v14
   { id: "major", classes: ["motorway", "trunk", "primary"], v14: 2.4 },
 ];
 
-export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any> => {
+// Name of the hatching picture that the schematic look uses for landmark areas, and the picture itself (green lines at
+// 45 degrees on a transparent ground; the map asks for it when it needs it)
+export const HATCH_IMAGE_ID = "rm-hatch-green";
+export const WATER_IMAGE_ID = "rm-hatch-water";
+export const hatchImage = () => {
+  const size = 8;
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if ((x + y) % size < 2) {
+        const i = (y * size + x) * 4;
+        data[i] = 22;
+        data[i + 1] = 163;
+        data[i + 2] = 74;
+        data[i + 3] = 255;
+      }
+    }
+  }
+  return { width: size, height: size, data };
+};
+
+// Picture of the water symbol: wavy blue lines on a transparent ground
+export const waterImage = () => {
+  const width = 12;
+  const height = 8;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let x = 0; x < width; x++) {
+    [1, 5].forEach((base) => {
+      const y = base + Math.round(Math.sin((x / width) * Math.PI * 2) * 1.2);
+      const i = (y * width + x) * 4;
+      data[i] = 37;
+      data[i + 1] = 99;
+      data[i + 2] = 235;
+      data[i + 3] = 255;
+    });
+  }
+  return { width, height, data };
+};
+
+export const buildTopoStyle = async (mapStyle: MapStyle = "layout"): Promise<any> => {
   const { glyphs, source, fonts } = await readBaseResources();
   const c = PALETTES[mapStyle];
 
@@ -221,29 +281,45 @@ export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any>
     ...fill("landuse-institution", "landuse", c.institution, inClass(["school", "hospital", "stadium", "pitch", "playground", "cemetery"])),
     ...fill("landcover-green", "landcover", c.green, inClass(["grass", "wood"])),
     ...fill("park", "park", c.park),
-    { id: "water", type: "fill", source: "ofm", "source-layer": "water", paint: { "fill-color": c.water, "fill-outline-color": c.waterLine } },
+    // Ponds and lakes: wavy blue lines inside a black border in the schematic look
+    c.schematic
+      ? { id: "water", type: "fill", source: "ofm", "source-layer": "water", paint: { "fill-pattern": WATER_IMAGE_ID } }
+      : { id: "water", type: "fill", source: "ofm", "source-layer": "water", paint: { "fill-color": c.water, "fill-outline-color": c.waterLine } },
+    ...(c.schematic ? [{ id: "water-line", type: "line", source: "ofm", "source-layer": "water", paint: { "line-color": "#000000", "line-width": 1.3 } }] : []),
     {
       id: "waterway", type: "line", source: "ofm", "source-layer": "waterway",
       paint: { "line-color": c.waterLine, "line-width": ["interpolate", ["linear"], ["zoom"], 12, 0.6, 18, 3] },
     },
 
+    // Landmark areas with green hatching, like on a hand drawn location plan (schematic look only)
+    ...(c.schematic
+      ? [
+          { id: "area-hatch-park", type: "fill", source: "ofm", "source-layer": "park", paint: { "fill-pattern": HATCH_IMAGE_ID } },
+          { id: "area-hatch-landuse", type: "fill", source: "ofm", "source-layer": "landuse", filter: inClass(["school", "hospital", "stadium", "pitch", "playground", "cemetery", "religious"]), paint: { "fill-pattern": HATCH_IMAGE_ID } },
+          { id: "area-hatch-green", type: "fill", source: "ofm", "source-layer": "landcover", filter: inClass(["grass", "wood"]), paint: { "fill-pattern": HATCH_IMAGE_ID } },
+          { id: "area-line-park", type: "line", source: "ofm", "source-layer": "park", paint: { "line-color": "#15803d", "line-width": 1 } },
+          { id: "area-line-landuse", type: "line", source: "ofm", "source-layer": "landuse", filter: inClass(["school", "hospital", "stadium", "pitch", "playground", "cemetery", "religious"]), paint: { "line-color": "#15803d", "line-width": 1 } },
+        ]
+      : []),
+
     // Houses: ML footprints first, OpenStreetMap buildings on top (same look, so overlaps are invisible). Every house gets
-    // a black outline line.
+    // a black outline line. In the schematic look they are not drawn (opacity 0) but stay in the map, so that the plot can
+    // still be fitted to a building.
     {
       id: "buildings-ml", type: "fill", source: "vida", "source-layer": BUILDINGS_SOURCE_LAYER, minzoom: 13,
-      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline },
+      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline, "fill-opacity": c.schematic ? 0 : 1 },
     },
     {
       id: "buildings-osm", type: "fill", source: "ofm", "source-layer": "building", minzoom: 13,
-      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline },
+      paint: { "fill-color": c.building, "fill-outline-color": c.buildingOutline, "fill-opacity": c.schematic ? 0 : 1 },
     },
     {
       id: "buildings-ml-line", type: "line", source: "vida", "source-layer": BUILDINGS_SOURCE_LAYER, minzoom: 15,
-      paint: { "line-color": c.buildingOutline, "line-width": 0.8 },
+      paint: { "line-color": c.buildingOutline, "line-width": 0.8, "line-opacity": c.schematic ? 0 : 1 },
     },
     {
       id: "buildings-osm-line", type: "line", source: "ofm", "source-layer": "building", minzoom: 15,
-      paint: { "line-color": c.buildingOutline, "line-width": 0.8 },
+      paint: { "line-color": c.buildingOutline, "line-width": 0.8, "line-opacity": c.schematic ? 0 : 1 },
     },
 
     // Railway
@@ -285,7 +361,8 @@ export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any>
         "symbol-placement": "line",
         "text-field": NAME_EXPR,
         "text-font": fonts.bold,
-        "text-size": ["interpolate", ["linear"], ["zoom"], 13, 9, 18, 13],
+        "text-size": ["interpolate", ["linear"], ["zoom"], 13, c.schematic ? 11 : 9, 18, c.schematic ? 17 : 13],
+        ...(c.schematic ? { "text-transform": "uppercase", "text-letter-spacing": 0.08 } : {}),
         "symbol-spacing": 300,
         "text-max-angle": 30,
       },
@@ -314,8 +391,9 @@ export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any>
       filter: ["has", "name"],
       layout: {
         "text-field": NAME_EXPR,
-        "text-font": fonts.regular,
-        "text-size": ["interpolate", ["linear"], ["zoom"], 15, 9, 18, 12],
+        "text-font": c.schematic ? fonts.bold : fonts.regular,
+        "text-size": ["interpolate", ["linear"], ["zoom"], 15, c.schematic ? 10 : 9, 18, c.schematic ? 15 : 12],
+        ...(c.schematic ? { "text-transform": "uppercase" } : {}),
         "text-anchor": "top",
         "text-offset": [0, 0.5],
         "text-max-width": 7,
@@ -336,7 +414,7 @@ export const buildTopoStyle = async (mapStyle: MapStyle = "lines"): Promise<any>
 };
 
 // Creates the Leaflet layer that draws the topo basemap. Throws when the libraries cannot be loaded.
-export const createTopoLayer = async (L: any, mapStyle: MapStyle = "lines"): Promise<any> => {
+export const createTopoLayer = async (L: any, mapStyle: MapStyle = "layout"): Promise<any> => {
   await loadVectorLibs();
   if (typeof L.maplibreGL !== "function") throw new Error("maplibre-gl-leaflet is not available");
   const style = await buildTopoStyle(mapStyle);

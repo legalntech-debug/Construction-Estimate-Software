@@ -87,7 +87,7 @@ export default function LShapeBlueprint({
             <polygon points={pts} fill="none" stroke="#00ffff" strokeWidth="2.5" strokeLinejoin="round" />
             {roadEdges.map(([q1, q2], idx) => (<line key={idx} x1={q1.x} y1={q1.y + 5} x2={q2.x} y2={q2.y + 5} stroke="#9ca3af" strokeWidth="5" strokeDasharray="10 5" />))}
             <text x={roadMidX} y={maxY + 22} textAnchor="middle" fontSize="9" fontWeight="800" fill="#9ca3af">▼ ROAD / FRONT</text>
-            {sample && <text x={VBW / 2} y={12} textAnchor="middle" fontSize="8" fill="#64748b">(sample shape - dimensions dalte hi asli shape banega)</text>}
+            {sample && <text x={VBW / 2} y={12} textAnchor="middle" fontSize="8" fill="#64748b">(sample shape - the real shape appears as soon as you enter the dimensions)</text>}
           </svg>
           {keys.map(({ k, col, txt }) => {
             const pos = labelPos(k);

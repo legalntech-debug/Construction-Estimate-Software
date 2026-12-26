@@ -67,7 +67,7 @@ export default function AdminBroadcastWidget() {
           <div>
             <label className="block text-xs font-bold text-slate-600 uppercase mb-1">Message Body</label>
             <textarea 
-              placeholder="e.g. Din ka naya estimate check karna na bhulein!" 
+              placeholder="e.g. Don't forget to check today's new estimate!" 
               value={body}
               onChange={(e) => setBody(e.target.value)}
               rows={3}

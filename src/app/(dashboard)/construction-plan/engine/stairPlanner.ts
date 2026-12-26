@@ -351,13 +351,13 @@ export function fitStaircaseToZone(
         : 1000 + overflow * 100 + passageShort * 50 + (maxFw - fw) * 10 + treadPenalty + c.pref;
 
       const notes: string[] = [];
-      if (valid && c.ext === "NONE") notes.push("Dog-legged fit — extension ki zaroorat nahi.");
-      if (valid && c.ext === "WINDER_TURN") notes.push("Length kam karne ke liye winder turn use hua.");
+      if (valid && c.ext === "NONE") notes.push("Dog-legged stair fits - no extension needed.");
+      if (valid && c.ext === "WINDER_TURN") notes.push("A winder turn was used to reduce the length.");
       if (valid && c.ext === "MIDDLE_TREADS")
         notes.push(`Extra steps Landing-1 aur Landing-2 ke beech (${c.mt} middle treads) me daale.`);
-      if (valid && fw < maxFw) notes.push(`Passage ${minPassage} ft rakhne ke liye flight width ${fw} ft kiya.`);
-      if (valid && tIn < treadPref) notes.push(`Length kam karne ke liye avg tread ${tIn}" kiya: start/end treads ~${TREAD_MIN_IN}", beech ke bade (tread profile).`);
-      if (!fits) notes.push("Zone me stair fit nahi hoti.");
+      if (valid && fw < maxFw) notes.push(`Flight width set to ${fw} ft to keep a ${minPassage} ft passage.`);
+      if (valid && tIn < treadPref) notes.push(`Average tread set to ${tIn}" to reduce the length: start/end treads ~${TREAD_MIN_IN}", larger in the middle (tread profile).`);
+      if (!fits) notes.push("The stair does not fit in the zone.");
       if (fits && !passageOk)
         notes.push(`Connecting passage ${minPassage} ft se kam bachega (side ${side} ft, end ${end} ft).`);
 
@@ -378,7 +378,7 @@ export function fitStaircaseToZone(
   const out = best!.res;
   if (out.extension === "FAILED") {
     out.spec = { ...out.spec, status: "CHECK REQUIRED" } as StaircaseFootprint;
-    out.notes.push("CHECK REQUIRED: floor height kam karo ya stair zone (living) badhao.");
+    out.notes.push("CHECK REQUIRED: reduce the floor height or enlarge the stair zone (living).");
   }
   return out;
 }
@@ -556,7 +556,7 @@ export function solveStairDrawPlan(
       totalTreads: base.flight1.treads + base.flight2.treads + base.middleTreads + base.winderRisers,
       riserCount: R, shortTreads: short, movedToMiddle: 0,
       notes: [short > 0
-        ? `Rect (${rectCrossFt.toFixed(2)} x ${rectRunFt.toFixed(2)} ft) me ${short} tread draw nahi ho sakte - rect badhao ya floor height check karo.`
+        ? `${short} treads cannot be drawn in the rect (${rectCrossFt.toFixed(2)} x ${rectRunFt.toFixed(2)} ft) - enlarge the rect or check the floor height.`
         : "Base spec rect me draw ho jaata hai."],
     };
     return { spec: { ...base, drawPlan: plan }, plan };
@@ -581,7 +581,7 @@ export function solveStairDrawPlan(
     notes: [
       `${type}${mt ? ` (${mt} middle treads)` : ""} | flights ${sp.t1}+${sp.t2} treads @ avg ${df.toFixed(2)}"` +
       (mt ? `, middle ${mt} @ ${dm.toFixed(2)}"` : "") + ` | footprint ${usedCross} x ${usedRun} ft`,
-      ...(movedToMiddle > 0 ? [`Start/end patti me jagah kam thi -> ${movedToMiddle} extra tread middle me shift hue.`] : []),
+      ...(movedToMiddle > 0 ? [`Space was short in the start/end strip -> ${movedToMiddle} extra treads moved to the middle.`] : []),
     ],
   };
 

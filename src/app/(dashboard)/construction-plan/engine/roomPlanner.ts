@@ -46,6 +46,8 @@ export interface ArchitecturalPlanRequest {
   avoidStairWalls?: Array<{ wall: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM'; a: number; b: number }>;
   /** v30: stair variant zabardasti (engine ka conflict-ladder) - selector bypass */
   stairOverride?: { rotated?: boolean; type?: StaircaseType; faceFlip?: boolean; cornerX?: 'LEFT' | 'RIGHT' } | null;
+  /** v21: user ka tower box (inner clear W x L) - stair variant selector aisa stair chune jiske upar tower box me stair + lobby aa sake */
+  towerBox?: { w: number; l: number } | null;
   bhk?: string;
   selectedRooms?: any;
   planningMode?: PlanningMode | string;
@@ -646,7 +648,7 @@ function chooseStaircaseCorner(
     const walkable = overlapArea(entry, L) + passages.reduce((a, p) => a + overlapArea(entry, asRect(p)), 0);
     const need = entry.w * entry.h;
     if (walkable < need - 0.3) {
-      violations.push(`1st riser (${face}) ke samne ${ED} ft free nahi (${walkable.toFixed(1)}/${need.toFixed(1)} sqft)`);
+      violations.push(`${ED} ft of free space is not available in front of the 1st riser (${face}) (${walkable.toFixed(1)}/${need.toFixed(1)} sqft)`);
       weight += STAIR_HARD_PENALTY;   // pehli riser ke samne jagah nahi => stair par chadh hi nahi sakte
     }
 
@@ -4496,7 +4498,7 @@ function generateArchitecturalFloorPlanCore(request: ArchitecturalPlanRequest): 
       // v33: bade plot ke auto program me jo OPTIONAL rooms (dining / pooja / utility / store / study) layout me nahi aa paaye - ye plan ko invalid nahi karte, sirf warning
       const optional = /^(DINING|DINING ROOM|POOJA ROOM|UTILITY|STORE|STORE ROOM|STUDY ROOM)$/.test(String(key));
       const msg = `${floorName}: REQUIRED ROOM MISSING → ${key}. Requested ${wanted}, got ${got}.`;
-      if (optional && Array.isArray(warnings)) warnings.push(msg.replace('REQUIRED ROOM MISSING', 'optional room nahi aaya')); else errors.push(msg);
+      if (optional && Array.isArray(warnings)) warnings.push(msg.replace('REQUIRED ROOM MISSING', 'optional room could not be placed')); else errors.push(msg);
     }
   }
 
@@ -4787,7 +4789,7 @@ function generateUpperFloorAdaptive(request: ArchitecturalPlanRequest): Architec
     if (trial && bedCount(trial) >= fitted && weakBedrooms(trial).length === 0 && attOut >= wantAtt) {
       const conv = Array.from({ length: dropBeds }, () => ({ from: 'BEDROOM', to: '' }));
       const n0: string[] = [`Floor par ${fitted} bedroom hi fit hue (${progBedN} maange the): ${dropBeds} bedroom hata ke ${wantAtt} ATTACHED TOILET rakhe gaye.`];
-      for (let i = 0; i < dropBeds; i++) n0.push('Ek BEDROOM ke liye floor par jagah nahi mili: wo jagah open space / balcony ke roop me rakhi gayi.');
+      for (let i = 0; i < dropBeds; i++) n0.push('There was no space for one BEDROOM on this floor: that space was kept as open space / balcony.');
       trial.furnitureChecks = (trial.rooms as any[]).map((r) => { const f = validateFurniture(r); return { room: r.name || 'ROOM', ok: f.ok, note: f.note }; });
       return finishAdapt(trial, dropAtt, conv, n0);
     }
@@ -4797,7 +4799,7 @@ function generateUpperFloorAdaptive(request: ArchitecturalPlanRequest): Architec
     PROGRAM_DEGRADE = { dropAttached: attachedN, convert: [] };
     try { cur = generateArchitecturalFloorPlanCore(request); } finally { PROGRAM_DEGRADE = null; }
     dropped = attachedN;
-    notes.push(`Upper floor chhoti hai, bedroom me jagah kam thi: ${attachedN} ATTACHED TOILET hata diya gaya.`);
+    notes.push(`The upper floor is small and the bedrooms were short of space: ${attachedN} ATTACHED TOILET removed.`);
     if (ok(cur)) return finishAdapt(cur, dropped, [], notes);
   }
 
@@ -4816,13 +4818,13 @@ function generateUpperFloorAdaptive(request: ArchitecturalPlanRequest): Architec
     r.privateZone = false; r.convertedFrom = from;
     r.furniture = furnitureAssumptions(to, r.w, r.h);
     converted.push({ from: 'BEDROOM', to });
-    notes.push(`${from} (${r.w.toFixed(1)}' x ${r.h.toFixed(1)}') bedroom ke layak nahi tha -> ${to === 'DRAWING ROOM' ? 'OPEN HALL / DRAWING ROOM' : 'POOJA ROOM'} me convert kiya gaya.`);
+    notes.push(`${from} (${r.w.toFixed(1)}' x ${r.h.toFixed(1)}') was too small for a bedroom -> converted to ${to === 'DRAWING ROOM' ? 'OPEN HALL / DRAWING ROOM' : 'POOJA ROOM'}.`);
     beds--;
   }
   // layout ne khud bedroom chhod diya (uski jagah balcony / open space) -> program se hatao, note do
   for (let i = 0; i < missingB; i++) {
     converted.push({ from: 'BEDROOM', to: '' });
-    notes.push('Ek BEDROOM ke liye floor par jagah nahi mili: wo jagah open space / balcony ke roop me rakhi gayi.');
+    notes.push('There was no space for one BEDROOM on this floor: that space was kept as open space / balcony.');
   }
   if (!dropped && !converted.length) return first;
   cur.furnitureChecks = (cur.rooms as any[]).map((r) => { const f = validateFurniture(r); return { room: r.name || 'ROOM', ok: f.ok, note: f.note }; });
@@ -4852,7 +4854,7 @@ export function generateArchitecturalFloorPlan(request: ArchitecturalPlanRequest
 
   const W = Math.max(1, n(request.width, 20)), H = Math.max(1, n(request.length, 40));
   const memoKey = JSON.stringify([W, H, request.bhk, request.selectedRooms, request.planningMode, request.hasParking,
-    request.parkingMode, request.floorToFloorHeightFeet, request.planningArea, request.groundFloorProgram, request.hasUpperFloor !== false, request.avoidStairWalls]);
+    request.parkingMode, request.floorToFloorHeightFeet, request.planningArea, request.groundFloorProgram, request.hasUpperFloor !== false, request.avoidStairWalls, request.towerBox]);
 
   const runWith = (ov: StairOverride) => {
     STAIR_OVERRIDE = ov;
@@ -4883,6 +4885,14 @@ export function generateArchitecturalFloorPlan(request: ArchitecturalPlanRequest
           }) : null;
           const ev = evaluateStairVariant(g, u, W, H);
           let score = ev.score + (v.ov === null ? 20 : 0);   // tie => purana (auto) behaviour
+          // v21: user ne tower ka box diya ho -> stair + arrival lobby (3.5 ft) us box me aani chahiye (rotated stair: width = stair + lobby, portrait: length = stair + lobby)
+          if (request.towerBox && request.towerBox.w > 0 && request.towerBox.l > 0) {
+            const rotF = pos.entryFace === 'LEFT' || pos.entryFace === 'RIGHT';
+            const needW = pos.w + (rotF ? 3.0 : 0), needL = pos.h + (rotF ? 0 : 3.0);
+            const shortW = Math.max(0, needW - request.towerBox.w), shortL = Math.max(0, needL - request.towerBox.l);
+            if (shortW > 0.05 || shortL > 0.05) { score -= 400 + 40 * (shortW + shortL); ev.notes.push(`tower box ${request.towerBox.w}x${request.towerBox.l} too small for stair+lobby ${needW.toFixed(1)}x${needL.toFixed(1)}`); }
+            else ev.notes.push('stair + lobby fit the tower box');
+          }
           // v30: wing ke door wali wall par stair ho to door stair ke neeche padega (headroom nahi) -> variant ko bhaari penalty
           for (const aw of request.avoidStairWalls || []) {
             const abut = aw.wall === 'LEFT' ? pos.x <= 0.8 : aw.wall === 'RIGHT' ? pos.x + pos.w >= W - 0.8 : aw.wall === 'TOP' ? pos.y <= 0.8 : pos.y + pos.h >= H - 0.8;

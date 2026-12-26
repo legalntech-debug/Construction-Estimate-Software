@@ -71,8 +71,11 @@ export interface DynamicFloorRequest {
   stairContinues?: boolean;
   /** v30: L-shape - wing ke door wali core-wall (stair wahan nahi) */
   avoidStairWalls?: Array<{ wall: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM'; a: number; b: number }>;
+  /** v8: neeche ki floor ke DUCT rects - tower par bhi dikhte hain */
+  towerDucts?: Array<{ x: number; y: number; w: number; h: number }>;
   /** v30: stair variant force (conflict-ladder) */
   stairOverride?: any;
+  towerBox?: { w: number; l: number } | null;
 }
 
 export interface GeneratedFloorPlan {
@@ -183,7 +186,7 @@ function generateTowerPlan(
   floorToFloorHeight = 10,
   groundStairPosition?: { x: number; y: number; w?: number; h?: number; spec?: any; corner?: string; entryFace?: string; exitFace?: string; flightDirection?: string; staircaseType?: string },
   groundStairSpec?: any,
-  towerOpts?: { towerArea?: number; roomWidth?: number; roomLength?: number; boxW?: number; boxL?: number; entryFace?: any },
+  towerOpts?: { towerArea?: number; roomWidth?: number; roomLength?: number; boxW?: number; boxL?: number; entryFace?: any; ducts?: Array<{ x: number; y: number; w: number; h: number }> },
 ) {
   const W = Math.max(1, canvasW), H = Math.max(1, canvasL);
 
@@ -208,8 +211,10 @@ function generateTowerPlan(
     boxW: towerOpts?.boxW,
     boxL: towerOpts?.boxL,
     entryFace: (towerOpts?.entryFace || groundStairPosition?.entryFace) as any,
+    exitFace: groundStairPosition?.exitFace as any,
+    stairType: String((groundStairSpec ?? groundStairPosition?.spec)?.staircaseType || groundStairPosition?.staircaseType || ''),
   });
-  const rooms: FloorRoom[] = buildTowerRooms(layout, W, H, (towerOpts?.entryFace || groundStairPosition?.entryFace) as any, groundStairPosition?.exitFace);
+  const rooms: FloorRoom[] = buildTowerRooms(layout, W, H, (towerOpts?.entryFace || groundStairPosition?.entryFace) as any, groundStairPosition?.exitFace, towerOpts?.ducts);
   const { stair: st } = layout;
 
   // ✅ Tower stair = ground wali stair ka SAME spec (type, flight width, tread, riser COUNT).
@@ -326,6 +331,8 @@ function planHasStair(p: GeneratedFloorPlan | null | undefined): boolean {
  * v22: Public entry. Pehle normal plan; agar upper floor par stair hi nahi bani (user ka floor-box itna chhota ki neeche wali stair
  * uske bahar thi -> floor poori khali) to floor ka frame stair tak badha ke dobara banao (stair + duct har floor par continue).
  */
+const UPPER_STAIR_MEMO = new Map<string, any>();
+
 export function generateDynamicFloorPlan(request: DynamicFloorRequest, maxFootprint: { width: number; length: number; originX: number; originY: number }): GeneratedFloorPlan {
   const nm = cleanFloorName(request.floorName);
   const upper = !nm.includes('GROUND') && !nm.includes('TOWER') && !nm.includes('MUMTY');
@@ -383,16 +390,16 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
         const cropCase = request.stairContinues === false;   // v24: top floor (half / partial) - stair box ke andar ho tab bhi is floor par nahi
         if (cropCase && needW <= maxCW + 0.05 && needL <= maxCL + 0.05) {
           cropStair = true; planExtW = needW; planExtL = needL;
-          stairFrameNote = `Top floor: upar koi floor / tower nahi hai, isliye stair is floor par nahi li gayi; floor ka size aapka diya ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}' hi rakha gaya.`;
+          stairFrameNote = `Top floor: there is no floor / tower above, so no stair was placed on this floor; the floor size stays as you entered it: ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}'.`;
         } else if ((needW > cW + 0.05 || needL > cL + 0.05) && needW <= maxCW + 0.05 && needL <= maxCL + 0.05) {
           const nOW = Math.min(Math.max(1, maxFootprint.width), needW + 2 * wall);
           const nOL = Math.min(Math.max(1, maxFootprint.length), needL + 2 * wall);
           if (request.stairContinues === false) {
             // v24: top floor (upar koi floor / tower nahi) -> stair yahan nahi aati; floor ka size user ka hi rahe, rooms usi box me
             cropStair = true; planExtW = needW; planExtL = needL;
-            stairFrameNote = `Top floor: upar koi floor / tower nahi hai, isliye stair is floor par nahi li gayi; floor ka size aapka diya ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}' hi rakha gaya.`;
+            stairFrameNote = `Top floor: there is no floor / tower above, so no stair was placed on this floor; the floor size stays as you entered it: ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}'.`;
           } else
-          stairFrameNote = `Is floor ka size ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}' tha, par neeche wali stair (${sw.toFixed(1)}' x ${sh.toFixed(1)}', x=${sx.toFixed(1)}, y=${sy.toFixed(1)}) us box ke bahar padti hai. Stair har floor par continue rehni chahiye, isliye floor ka frame ${nOW.toFixed(1)}' x ${nOL.toFixed(1)}' kiya gaya: user ke area me rooms jaise the waise, aur stair (lobby ke saath) wahi x,y par.`;
+          stairFrameNote = `This floor was ${outerW.toFixed(1)}' x ${outerL.toFixed(1)}', but the stair below (${sw.toFixed(1)}' x ${sh.toFixed(1)}', x=${sx.toFixed(1)}, y=${sy.toFixed(1)}) falls outside that box. The stair must continue on every floor, so the floor frame was changed to ${nOW.toFixed(1)}' x ${nOL.toFixed(1)}': rooms stay inside your area as they were, and the stair (with lobby) stays at the same x,y.`;
           if (!cropStair) { outerW = nOW; outerL = nOL; }
         }
       }
@@ -442,12 +449,13 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
       {
         // Sirf jab user ne tower area / room dimension khud diya ho (default 10x10 se extra room na bane)
         towerArea: num(ps.towerArea, 0),
+        ducts: (request as any).towerDucts,
         roomWidth: num(ps.towerRoomWidth, 0),
         roomLength: num(ps.towerRoomLength, 0),
         // v13: user ne tower floor ka W x L khud diya ho to wahi box (default 10x10 hardcode nahi)
         // tower area (sq.ft) se W x L auto-fill hota hai -> wo bhi box hai (stair ki width uske andar, bahar nahi)
-        boxW: ((request as any).userDims || (num(ps.towerArea, 0) > 0 && Math.abs(requestedW * requestedL - num(ps.towerArea, 0)) <= 0.2 * num(ps.towerArea, 0))) ? requestedW : 0,
-        boxL: ((request as any).userDims || (num(ps.towerArea, 0) > 0 && Math.abs(requestedW * requestedL - num(ps.towerArea, 0)) <= 0.2 * num(ps.towerArea, 0))) ? requestedL : 0,
+        boxW: ((request as any).userDims || (num(ps.towerArea, 0) > 0 && Math.abs(requestedW * requestedL - num(ps.towerArea, 0)) <= 0.2 * num(ps.towerArea, 0))) ? Math.max(4, requestedW - 2 * (4 / 12)) : 0, // v8: user size = external to external (built-up) -> andar ka clear box = size - 2 x 4" wall
+        boxL: ((request as any).userDims || (num(ps.towerArea, 0) > 0 && Math.abs(requestedW * requestedL - num(ps.towerArea, 0)) <= 0.2 * num(ps.towerArea, 0))) ? Math.max(4, requestedL - 2 * (4 / 12)) : 0,
       },
     );
     rooms = tower.rooms;
@@ -479,6 +487,7 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
       hasUpperFloor: request.hasUpperFloor,
       avoidStairWalls: isGround ? request.avoidStairWalls : undefined,
       stairOverride: isGround ? request.stairOverride : undefined,
+      towerBox: isGround ? (request as any).towerBox : undefined,
     }); } finally { setGroundWetStack(null); } })();
     rooms = smart.rooms;
     if (cropStair) {
@@ -564,7 +573,8 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
     // ✅ Sirf OPEN TERRACE, TOWER, aur STAIRS ko rakho — baaki sab hataao
     rooms = rooms.filter((r) => {
       const name = String(r.name || '').toUpperCase();
-      return name.includes('TERRACE') ||
+      return String(r.id || '').startsWith('tower_') ||
+             name.includes('TERRACE') ||
              name.includes('TOWER') ||
              name.includes('STAIR') ||
              name.includes('MUMTY');
@@ -579,7 +589,7 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
   // v14: tower me darwaze sirf towerPlanner ke (stair + TOWER ROOM) - openingPlanner ke extra/ghalat darwaze hatao
   if (isTower) {
     const own = new Map<string, any[]>((rooms as any[]).map((r: any) => [String(r.id), r.doors || []]));
-    opened = opened.map((r: any) => ({ ...r, doors: own.has(String(r.id)) ? [...own.get(String(r.id))!] : (r.doors || []) }));
+    opened = opened.map((r: any) => ({ ...r, doors: own.has(String(r.id)) ? [...own.get(String(r.id))!] : (r.doors || []), ...(r.isOpen ? { windows: [] } : {}) }));
   }
 
   // v19: plan + openings ban jaane ke baad koi door kisi doosre door / stair se cross na kare (position -> hinge -> swing side)
@@ -624,8 +634,8 @@ function generateDynamicFloorPlanCore(request: DynamicFloorRequest, maxFootprint
     [floorName]: {
       width: outerW,
       length: outerL,
-      clearWidth: clearW,
-      clearLength: clearL,
+      clearWidth: isTower ? layoutW : clearW,   // tower: OPEN TERRACE poore roof (layoutW x layoutL) par hai
+      clearLength: isTower ? layoutL : clearL,
       area: floorArea,
       outerArea: floorArea,
       buildableArea: clearW * clearL,
@@ -853,7 +863,7 @@ function applyShapeFitToPlan(plan: any, fit: PlotShapeFit, originX: number, orig
           const court: any = makeRoom('OPEN COURT', 300 + i, Number(c.x0.toFixed(2)), Number(c.y0.toFixed(2)), w, h, { isOpen: true, isCourt: true, doors: [], windows: [], furniture: [] });
           (plan.rooms as any[]).push(court);
         });
-        plan.warnings = [...(plan.warnings || []), `L-shape: wing ka hissa kisi kamre se juda nahi ban sakta tha (wet stack / services), isliye OPEN COURT (khula) rakha gaya.`];
+        plan.warnings = [...(plan.warnings || []), `L-shape: this part of the wing could not be attached to any room (wet stack / services), so it was kept as an OPEN COURT.`];
       }
     } catch (e) { /* optional */ }
 
@@ -1020,8 +1030,8 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
       if (rw > 2 * wl + 4 && rl > 2 * wl + 4) {
         floorFit = makeRectFit(shapeFit, rw, rl, !!lShapeGeo);
         rectNote = tooBig
-          ? `Specific area plot ke andar ke max rectangle (${coreOW.toFixed(1)}' x ${coreOL.toFixed(1)}') se bada tha: rectangular floor ${floorFit.width.toFixed(1)}' x ${floorFit.length.toFixed(1)}' tak limit kiya gaya.`
-          : `Specific area ke hisaab se floor rectangular: ${floorFit.width.toFixed(1)}' x ${floorFit.length.toFixed(1)}'.`;
+          ? `The specific area was larger than the biggest rectangle inside the plot (${coreOW.toFixed(1)}' x ${coreOL.toFixed(1)}'): the rectangular floor was limited to ${floorFit.width.toFixed(1)}' x ${floorFit.length.toFixed(1)}'.`
+          : `Rectangular floor according to the specific area: ${floorFit.width.toFixed(1)}' x ${floorFit.length.toFixed(1)}'.`;
       }
     }
     // v33: L plot - is floor ke liye user ne APNA L-shape (A, D, E, F) diya
@@ -1030,8 +1040,8 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
         const ld = (input as any).lDims;
         const lg = lShapeFromDims({ A: ld.A, D: ld.D, E: ld.E, F: ld.F }, String(shape));
         const lf = lg ? makeLFloorFit(shapeFit, lg) : null;
-        if (lf && lg) { floorFit = lf; rectNote = `Is floor ka apna L-shape (${lg.W}' x ${lg.H}', notch ${lg.notchW}' x ${lg.notchH}') lagaya gaya.`; }
-        else rectNote = `Floor ka L-shape plot ke andar nahi aaya (ya galat dimensions) - poora plot shape liya gaya.`;
+        if (lf && lg) { floorFit = lf; rectNote = `This floor's own L-shape (${lg.W}' x ${lg.H}', notch ${lg.notchW}' x ${lg.notchH}') was applied.`; }
+        else rectNote = `The floor's L-shape did not fit inside the plot (or the dimensions are invalid) - the full plot shape was used.`;
       } catch (e) { /* plot shape */ }
     }
     let planFootprint = maxFootprint;
@@ -1096,6 +1106,13 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
       stairContinues: isGround || isTowerF ? undefined : selectedFloors.some((f) => isTowerName(f) || (!f.toUpperCase().includes('BASEMENT') && floorRank(f) > floorRank(floorName))),
       avoidStairWalls: avoid,
       stairOverride: stairOv,
+      towerBox: isGround ? (() => { try {
+        const tn = selectedFloors.find((f) => isTowerName(f)); if (!tn) return undefined;
+        const ti: any = floorDataInput[tn] || floorDataInput[tn.toUpperCase()] || {};
+        const tw = num(ti.width, 0), tl = num(ti.length, 0);
+        return ti.userDims && tw > 0 && tl > 0 ? { w: Math.max(4, tw - 2 * (4 / 12)), l: Math.max(4, tl - 2 * (4 / 12)) } : undefined;
+      } catch (e) { return undefined; } })() : undefined,
+      towerDucts: isTowerF ? (() => { try { const tp: any = topMainName ? floors[topMainName] : null; return ((tp?.rooms || []) as any[]).filter((r) => String(r.name || '').toUpperCase() === 'DUCT').map((r) => ({ x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h) })); } catch (e) { return []; } })() : undefined,
       hasUpperFloor: selectedFloors.some(f => !f.includes('GROUND') && !f.includes('BASEMENT') && !f.includes('TOWER') && !f.includes('MUMTY')),
     }, planFootprint);
 
@@ -1145,6 +1162,84 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
       }
     }
 
+    // v8: UPPER-FLOOR-AWARE STAIR - ground par jo stair chuni gayi wo upar ki REAL floor (uska size + rooms) me bedroom ko chhota (depth < ~10 ft) kar de
+    // to stair ke alag variants (90 deg rotate / C-U-L-dog-legged type / flip / corner) try karo; ground + upper dono ka total best wala rakho.
+    if (isGround && !shapeFit && !avoidWalls) {
+      try {
+        const upName = floorOrder.find((f) => !f.includes('GROUND') && !f.toUpperCase().includes('BASEMENT') && !isTowerName(f));
+        if (upName) {
+          const uIn: any = floorDataInput[upName] || floorDataInput[upName.toUpperCase()] || {};
+          const uW = Math.max(1, num(uIn.width, maxFootprint.width)), uL = Math.max(1, num(uIn.length, maxFootprint.length));
+          const uRooms = floorRoomsInput[upName] ?? floorRoomsInput[upName.toUpperCase()];
+          const cont = selectedFloors.some((f) => isTowerName(f) || (!f.toUpperCase().includes('BASEMENT') && floorRank(f) > floorRank(upName)));
+          const simUpper = (gp: any): any => {
+            const si: any = extractStairPositionFromResult(gp);
+            if (!si) return null;
+            return generateDynamicFloorPlan({
+              floorName: upName, width: uW, length: uL,
+              bhk: floorBhk[upName] || 'AUTO', selectedRooms: uRooms,
+              planningMode: payload?.planningMode || 'AUTO', planningSettings: settings[upName] || {},
+              roadSide: payload?.roadFacingOption || payload?.road_side || '1 SIDE ROAD (SOUTH)',
+              hasParking: false, planningArea: Math.max(1, num(uIn.area, uW * uL)),
+              groundFloorProgram: (gp.rooms || []).map((r: any) => String(r.name || '').toLowerCase().replace(/\s+/g, '_')),
+              groundStairPosition: { x: si.x, y: si.y, w: si.w, h: si.h, spec: si.spec, corner: si.corner, entryFace: si.entryFace, exitFace: si.exitFace, flightDirection: si.flightDirection, staircaseType: si.staircaseType } as any,
+              groundStairRelativeOffset: si.relativeOffset || undefined,
+              groundWetStack: extractGroundWetStack(gp.rooms as any[]),
+              userDims: !!uIn.userDims, stairContinues: cont, hasUpperFloor: true,
+            } as any, maxFootprint);
+          };
+          const qualityOf = (g: any, u: any) => {
+            const bad = (w: string[]) => (w || []).filter((x) => /UNUSABLE|OVERLAP|exceeds/i.test(x)).length;
+            const real = (e: string[]) => (e || []).filter((x) => !/STAIRCASE|Requested room missing/i.test(String(x))).length;
+            const beds = ((u?.rooms || []) as any[]).filter((r) => /BEDROOM/i.test(String(r.name)) && !r.isSubRoom && !r.subZoneOf);
+            let uq = 0, minS = 99;
+            for (const b of beds) {
+              const sh = Math.min(Number(b.w) || 0, Number(b.h) || 0); minS = Math.min(minS, sh);
+              uq += Math.min(sh, 12) * 30 + Math.min((Number(b.w) || 0) * (Number(b.h) || 0), 220) / 5 - (sh < 9 ? (9 - sh) * 80 : 0);
+            }
+            uq -= real(u?.errors) * 300 + bad(u?.warnings) * 400 + ((u?.furnitureChecks || []) as any[]).filter((f) => !f.ok).length * 150;
+            const gKey = ((g?.rooms || []) as any[]).filter((r) => /PARKING|KITCHEN|LIVING/.test(String(r.name).toUpperCase()) && !r.isSubRoom);
+            const gMin = gKey.length ? Math.min(...gKey.map((r) => Math.min(Number(r.w) || 0, Number(r.h) || 0))) : 8;
+            const gq = Math.min(gMin, 10) * 12 - real(g?.errors) * 300 - bad(g?.warnings) * 400 - ((g?.furnitureChecks || []) as any[]).filter((f) => !f.ok).length * 150;
+            return { q: uq + gq, minS: beds.length ? minS : 99, gq };
+          };
+          const mkey = JSON.stringify([width, length, uW, uL, uRooms, floorBhk[upName], floorRoomsInput[floorName], settings[floorName], settings[upName], payload?.roadFacingOption, cont]);
+          let pick: any = UPPER_STAIR_MEMO.get(mkey);
+          if (pick === undefined) {
+            pick = null;
+            const u0 = simUpper(plan);
+            if (u0) {
+              const base = qualityOf(plan, u0);
+              if (base.minS < 10.5) {
+                let best = { q: base.q, ov: null as any, minS: base.minS, gq: base.gq };
+                const tryOv = (ov: any) => {
+                  let g: any, u: any;
+                  try { g = genPlan(avoidWalls, ov); u = simUpper(g); } catch (e) { return; }
+                  if (!u) return;
+                  const r = qualityOf(g, u);
+                  if (r.gq < base.gq - 120) return;                    // ground ka kharaab hona manzoor nahi
+                  if (r.q > best.q + 25) best = { q: r.q, ov, minS: r.minS, gq: r.gq };
+                };
+                const types = ['DOG_LEGGED', '2_QUARTER_LANDING', 'L_SHAPED', '2_QUARTER_WINDER'];
+                for (const rotated of [true, false]) for (const type of types) tryOv({ rotated, type });
+                if (best.minS < 10.5) {
+                  const top = best.ov ? [best.ov] : [];
+                  for (const rotated of [true, false]) for (const type of ['2_QUARTER_WINDER', 'DOG_LEGGED']) for (const faceFlip of [false, true]) for (const cornerX of [undefined, 'LEFT', 'RIGHT']) {
+                    if (!faceFlip && !cornerX) continue;
+                    tryOv({ rotated, type, faceFlip, cornerX });
+                  }
+                  void top;
+                }
+                pick = best.ov;
+              }
+            }
+            UPPER_STAIR_MEMO.set(mkey, pick);
+          }
+          if (pick) plan = genPlan(avoidWalls, pick);     // winner LAST
+        }
+      } catch (e) { /* purana ground plan */ }
+    }
+
     floors[floorName] = plan;
 
     if (isGround) {
@@ -1175,9 +1270,26 @@ export function generateCompleteConstructionPlan(payload: any): GeneratedConstru
     }
 
     generatedFloorRooms[floorName] = plan.rooms;
+    // v22: tower ka area / size = jo tower plan me actually bana (user ka diya box feasible ho to wahi; stair + lobby ke liye chhota ho to asli size) -> area statement plan se match
+    let towerActual: { w: number; l: number; area: number } | null = null;
+    if (isTowerF) {
+      try {
+        const tr = (plan.rooms as any[]).filter((r) => { const n = String(r.name || '').toUpperCase(); return !n.includes('TERRACE') && !n.includes('DUCT') && !r.isSubRoom && !r.subZoneOf; });
+        if (tr.length) {
+          const x0 = Math.min(...tr.map((r) => r.x)), y0 = Math.min(...tr.map((r) => r.y));
+          const x1 = Math.max(...tr.map((r) => r.x + r.w)), y1 = Math.max(...tr.map((r) => r.y + r.h));
+          const snap = (v: number, ask: number) => (ask > 0 && Math.abs(v - ask) < 0.03 ? ask : v);
+          const ew = snap(Number((x1 - x0 + 2 * (4 / 12)).toFixed(2)), num(input.width, 0)), el = snap(Number((y1 - y0 + 2 * (4 / 12)).toFixed(2)), num(input.length, 0));
+          towerActual = { w: ew, l: el, area: Number((ew * el).toFixed(2)) };
+          const askedA = num(input.area, 0);
+          if (askedA > 0 && Math.abs(askedA - towerActual.area) > 1) (plan.warnings as string[]).push(`Tower built as ${ew}' x ${el}' (${towerActual.area} sq.ft) - the entered ${num(input.width, 0)}' x ${num(input.length, 0)}' (${askedA} sq.ft) ${towerActual.area > askedA ? 'is too small for the stair with its arrival lobby' : 'is larger than the stair tower needs'}; the area statement uses the built size.`);
+        }
+      } catch (e) { towerActual = null; }
+    }
     generatedFloorData[floorName] = {
       width: plan.width, length: plan.length, clearWidth: plan.clearWidth, clearLength: plan.clearLength,
-      area: plan.area, outerArea: plan.outerArea, buildableArea: plan.buildableArea,
+      area: towerActual ? towerActual.area : plan.area, outerArea: plan.outerArea, buildableArea: plan.buildableArea,
+      ...(towerActual ? { towerExternal: { width: towerActual.w, length: towerActual.l }, enteredArea: num(input.area, 0) } : {}),
       originX: plan.originX, originY: plan.originY, rooms: plan.rooms, walls: plan.walls, columns: plan.columns,
       // v22: tower/roof -> irregular plot me top floor ki outline (actual polygon) use hoti hai
       outline: (plan as any).outline || (isTowerF && shapeFit ? ((floors[topMainName as string] as any)?.outline || undefined) : undefined),

@@ -437,7 +437,7 @@ export default function PricingControlWidget() {
           <AlertCircle className="text-rose-500 w-12 h-12 mx-auto mb-3" />
           <h3 className="font-black text-slate-800">ACCESS DENIED</h3>
           <p className="text-xs text-slate-500 mt-1">
-            Aapke role ko pricing edit karne ki permission nahi hai.
+            Your role does not have permission to edit pricing.
           </p>
         </div>
       </div>

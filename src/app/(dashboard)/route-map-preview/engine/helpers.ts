@@ -1,5 +1,7 @@
 // Formatting, text measuring and sizing helpers of the route map preview.
 import type { Boundaries, MainRoadSummary } from "./types";
+import type { LabelRect } from "./labelLayout";
+import { MAP_BOX_MM } from "./constants";
 import { ROAD_PATTERN } from "./constants";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -119,3 +121,28 @@ export const mainRoadText = (s: MainRoadSummary) => {
 const ROAD_SIDE_PRIORITY: (keyof Boundaries)[] = ["south", "west", "east", "north"];
 export const findRoadSide = (boundaries: Boundaries): keyof Boundaries | null =>
   ROAD_SIDE_PRIORITY.find((side) => ROAD_PATTERN.test(boundaries[side] || "")) ?? null;
+
+// Areas of the location plan that are covered by the blocks of the sheet (coordinates, main road text, khasra image,
+// north symbol, disclaimer). Map texts keep away from them. Centre and size in pixels, measured from the top left corner
+// of the location plan box.
+const MM_TO_PX = 96 / 25.4;
+export const planKeepOutPx = (hasSummary: boolean, hasInset: boolean): LabelRect[] => {
+  const W = MAP_BOX_MM.plan.w;
+  const H = MAP_BOX_MM.plan.h;
+  const rectMm = (x: number, y: number, w: number, h: number): LabelRect => ({
+    x: (x + w / 2) * MM_TO_PX,
+    y: (y + h / 2) * MM_TO_PX,
+    w: w * MM_TO_PX,
+    h: h * MM_TO_PX,
+  });
+  const areas: LabelRect[] = [
+    // Coordinates (and the main road text below them)
+    rectMm(3, 2, W * 0.44, hasSummary ? 14 : 7),
+    // North symbol
+    rectMm(W - 3 - 12.5, 2, 12.5, 15.5),
+    // Disclaimer
+    rectMm(2, H - 1.5 - 6.5, W * 0.62, 6.5),
+  ];
+  if (hasInset) areas.push(rectMm(W * 0.46, 2, W * 0.27, H * 0.34));
+  return areas;
+};

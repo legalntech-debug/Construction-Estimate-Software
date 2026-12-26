@@ -2,6 +2,7 @@
 
 import React from "react";
 import { CadTool } from "../engine/planningTypes";
+import { useDimsVisible, setDimsVisible } from "./dimVisibility";
 
 interface CadToolbarProps {
   cadTool: CadTool;
@@ -51,6 +52,7 @@ export default function CadToolbar({
   cadText,
   setCadText,
 }: CadToolbarProps) {
+  const dimsOn = useDimsVisible();
   return (
     <div className="border-b border-black bg-gray-100 p-2 flex gap-1 flex-wrap items-center">
       {TOOLS.map((tool) => (
@@ -84,6 +86,15 @@ export default function CadToolbar({
         }`}
       >
         OSNAP
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setDimsVisible(!dimsOn)}
+        title="Show or hide dimensions on plan / elevation / section"
+        className={`px-2 py-1 border border-black text-[9px] font-black cursor-pointer ${dimsOn ? "bg-green-600 text-white" : "bg-white"}`}
+      >
+        {dimsOn ? "DIMS: ON" : "DIMS: OFF"}
       </button>
 
       <button

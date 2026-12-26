@@ -11,6 +11,8 @@ import CaseRefundModal from './components/CaseRefundModal';
 import AdminApprovalModal from './components/AdminApprovalModal';
 import CustomerProfileCard from './components/CustomerProfileCard';
 import RechargeModal from '../dashboard/components/RechargeModal';
+import { leanSelect } from '../admin-dashboard/lib/finance';
+import { cacheGet, cacheSet } from '@/lib/dataCache';
 
 interface UserProfile {
   id: string;
@@ -416,7 +418,16 @@ function WalletLedgerContent() {
 
   const fetchLedgerData = async () => {
     if (!selectedUserId) return;
-    setLoading(true);
+    // Show the last result of this exact view at once (if any) and refresh it in the background
+    const ledgerCacheKey = `ledger:${selectedUserId}:${selectedMonth}:${fromDate}:${toDate}`;
+    const ledgerCached = cacheGet<{ transactions: any[]; refunds: any[] }>(ledgerCacheKey);
+    if (ledgerCached) {
+      setTransactions(ledgerCached.transactions);
+      setRefundRequests(ledgerCached.refunds);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
 
     let currentTarget = profile;
     const currentUserType = profile?.user_type?.trim().toLowerCase();
@@ -460,7 +471,9 @@ function WalletLedgerContent() {
     }
     const { data: rechargeTx } = await rechargeQuery;
 
-    let estimateQuery = supabaseClient.from('estimates').select('*').eq('user_id', selectedUserId);
+    const estCols = await leanSelect(supabaseClient, 'estimates');   // skips the big JSON columns
+    const svcCols = await leanSelect(supabaseClient, 'service_records');
+    let estimateQuery = supabaseClient.from('estimates').select(estCols).eq('user_id', selectedUserId);
     if (startDate && endDate) {
       estimateQuery = estimateQuery.gte('created_at', startDate).lte('created_at', endDate);
     }
@@ -494,7 +507,7 @@ function WalletLedgerContent() {
       
     }
 
-    let serviceQuery = supabaseClient.from('service_records').select('*').eq('user_id', selectedUserId);
+    let serviceQuery = supabaseClient.from('service_records').select(svcCols).eq('user_id', selectedUserId);
     if (startDate && endDate) {
       serviceQuery = serviceQuery.gte('created_at', startDate).lte('created_at', endDate);
     }
@@ -614,7 +627,8 @@ function WalletLedgerContent() {
 
         let resolvedCustomerName = s.customer_name;
         if (!resolvedCustomerName || resolvedCustomerName.trim() === '' || resolvedCustomerName === s.client_name) {
-          try {
+          if (s.snap_buyer_name) resolvedCustomerName = s.snap_buyer_name;
+          else try {
             const snapshot = typeof s.form_snapshot === 'string' ? JSON.parse(s.form_snapshot) : s.form_snapshot;
             if (snapshot?.buyers && Array.isArray(snapshot.buyers) && snapshot.buyers.length > 0) {
               resolvedCustomerName = snapshot.buyers[0].name || s.client_name || 'N/A';
@@ -729,6 +743,7 @@ function WalletLedgerContent() {
       .order('created_at', { ascending: false });
 
     if (refundData) setRefundRequests(refundData);
+    cacheSet(ledgerCacheKey, { transactions: calculatedTx, refunds: refundData || [] });
     setLoading(false);
   };
 

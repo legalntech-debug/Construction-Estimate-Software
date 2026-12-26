@@ -303,7 +303,7 @@ export default function ConstructionEstimateForm({
           .eq('ref_no', storedData.ref_no);
           
         if (count !== null && count >= 3) {
-          alert("LIMIT REACHED: Aap is estimate ko 3 baar se zyada edit nahi kar sakte.");
+          alert("LIMIT REACHED: You cannot edit this estimate more than 3 times.");
           return;
         }
       }

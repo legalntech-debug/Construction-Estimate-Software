@@ -15,6 +15,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth-context";
 import PaymentGateway from "./components/PaymentGateway";
 import { MakeEstimateButton } from "@/app/components/CaseHandoffButtons";
+import { useDimsVisible, setDimsVisible } from "../construction-plan/components/dimVisibility";
 import { buildPlanPdf, downloadBlob, sharePdf } from "./planPdf";
 
 export default function ConstructionPlanPreview() {
@@ -26,6 +27,7 @@ export default function ConstructionPlanPreview() {
   const [userState, setUserState] = useState<string>("MADHYA PRADESH");
   const [userCategory, setUserCategory] = useState<string>("INDIVIDUAL USER");
   const [screenshotBlocker, setScreenshotBlocker] = useState(false);
+  const dimsOn = useDimsVisible();   // v8: dimensions show / hide
 
   // ✅ Mobile detection + REAL viewport size (px)
   //   Pehle wrapper `100vh x 100vw` (CSS units) se rotate hota tha. Mobile browser me vh/vw first paint par
@@ -35,11 +37,19 @@ export default function ConstructionPlanPreview() {
   //   pageshow / visibilitychange / load par + mount ke baad kuch timers par dobara measure hota hai.
   const [isMobile, setIsMobile] = useState(false);
   const [vp, setVp] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const sentinelRef = useRef<HTMLDivElement | null>(null);   // v8: fixed inset-0 hidden div - uska asli size hi screen ka size (ResizeObserver se track)
   const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
   useIsoLayoutEffect(() => {
     let alive = true;
     const read = () => {
       if (!alive) return;
+      const sr = sentinelRef.current?.getBoundingClientRect();
+      if (sr && sr.width > 50 && sr.height > 50) {
+        const sw = Math.round(sr.width), sh = Math.round(sr.height);
+        setIsMobile(sw < 1024);
+        setVp((p) => (p.w === sw && p.h === sh ? p : { w: sw, h: sh }));
+        return;
+      }
       const vv = window.visualViewport;
       const w = Math.round(Math.max(window.innerWidth || 0, 0) || (vv ? vv.width : 0) || document.documentElement.clientWidth || 0);
       const h = Math.round(Math.max(window.innerHeight || 0, 0) || (vv ? vv.height : 0) || document.documentElement.clientHeight || 0);
@@ -69,6 +79,25 @@ export default function ConstructionPlanPreview() {
       window.visualViewport?.removeEventListener("resize", read);
     };
   }, []);
+
+  // v8: sentinel size badalte hi (address bar hide/show, in-app browser expand, rotate) viewport dobara measure - half-screen bug ka pakka ilaaj
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const apply = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 50 && r.height > 50) {
+        const w = Math.round(r.width), h = Math.round(r.height);
+        setIsMobile(w < 1024);
+        setVp((p) => (p.w === w && p.h === h ? p : { w, h }));
+      }
+    };
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    apply();
+    const iv = setInterval(apply, 1500);      // kuch in-app browsers resize event nahi dete
+    return () => { ro.disconnect(); clearInterval(iv); };
+  }, [loading]);
 
   // ============================================================
   // LOAD PLAN DATA
@@ -590,7 +619,7 @@ export default function ConstructionPlanPreview() {
     if (!verified) { alert("🔒 Server verification failed."); return null; }
     // ✅ Reopen + edit ke baad latest plan DB record me save karo (pehle sirf print hota tha)
     const saved = await payment.syncPaidRecord();
-    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
+    if (!saved) alert("⚠️ The latest changes could not be saved to the server. Check your internet connection and print again.");
     const __raw = await buildPlanPdf({ isMobile, title: pdfFileName });
     const __b = __raw ? await signPdfIfPossible(__raw, refNo, SIGN_RECTS.landscape, "Construction plan approved") : __raw;
     saveIssuedPdf(refNo, __b);
@@ -605,7 +634,7 @@ export default function ConstructionPlanPreview() {
       if (blob) downloadBlob(blob, pdfFileName);
     } catch (e) {
       
-      alert("PDF banane me problem aayi, dobara try karein.");
+      alert("There was a problem creating the PDF. Please try again.");
     } finally { setPdfBusy(null); }
   }, [canPrint, pdfBusy, makePdf, pdfFileName]);
 
@@ -622,11 +651,11 @@ export default function ConstructionPlanPreview() {
       if (res === "unsupported") {
         // Browser file-share support nahi karta -> PDF download kar do
         downloadBlob(blob, pdfFileName);
-        alert("PDF download ho gayi hai. Ab isse Gmail / WhatsApp me attach karke bhej dein.");
+        alert("The PDF has been downloaded. You can now attach it in Gmail / WhatsApp and send it.");
       }
     } catch (e) {
       
-      alert("PDF share karne me problem aayi, dobara try karein.");
+      alert("There was a problem sharing the PDF. Please try again.");
     } finally { setPdfBusy(null); }
   }, [canPrint, pdfBusy, makePdf, pdfFileName, refNo]);
 
@@ -644,7 +673,7 @@ export default function ConstructionPlanPreview() {
     } catch (e) {
       
       w?.close();
-      alert("PDF banane me problem aayi, dobara try karein.");
+      alert("There was a problem creating the PDF. Please try again.");
     } finally { setPdfBusy(null); }
   }, [makePdf, pdfFileName]);
 
@@ -658,7 +687,7 @@ export default function ConstructionPlanPreview() {
     if (!verified) { alert("🔒 Server verification failed."); return; }
     // ✅ Print se pehle latest edited plan save karo
     const saved = await payment.syncPaidRecord();
-    if (!saved) alert("⚠️ Latest changes server par save nahi ho paaye. Internet check karke dobara print karein.");
+    if (!saved) alert("⚠️ The latest changes could not be saved to the server. Check your internet connection and print again.");
     setTimeout(() => window.print(), 200);
   }, [payment.reuseChecking, canPrint, payment, verifyPaidOnServer, isMobile, handleMobilePrint]);
 
@@ -838,6 +867,8 @@ export default function ConstructionPlanPreview() {
     : {};
 
   return (
+    <>
+    <div ref={sentinelRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none", visibility: "hidden", zIndex: -1 }} />
     <div
       id="print-root"
       className={
@@ -945,6 +976,14 @@ export default function ConstructionPlanPreview() {
         </h1>
 
         <button
+          type="button"
+          onClick={() => setDimsVisible(!dimsOn)}
+          className={`${isMobile ? "px-2 py-1 text-[10px]" : "px-3 py-1.5 text-xs"} font-bold transition rounded cursor-pointer text-white ${dimsOn ? "bg-teal-600 hover:bg-teal-700" : "bg-slate-500 hover:bg-slate-600"}`}
+        >
+          {dimsOn ? "📏 DIMENSIONS: ON" : "📏 DIMENSIONS: OFF"}
+        </button>
+
+        <button
           onClick={handlePrintClick}
           disabled={
             payment.reuseChecking ||
@@ -1000,14 +1039,14 @@ export default function ConstructionPlanPreview() {
             disabled={!!pdfBusy}
             className={`${isMobile ? "px-2 py-1 text-[10px]" : "px-4 py-1.5 text-xs"} font-bold rounded text-white ${pdfBusy ? "bg-gray-400 cursor-not-allowed" : "bg-emerald-600 hover:bg-emerald-700 cursor-pointer"}`}
           >
-            {pdfBusy === "download" ? "PDF BAN RAHI HAI..." : "⬇️ DOWNLOAD PDF"}
+            {pdfBusy === "download" ? "CREATING PDF..." : "⬇️ DOWNLOAD PDF"}
           </button>
           <button
             onClick={handleSharePdf}
             disabled={!!pdfBusy}
             className={`${isMobile ? "px-2 py-1 text-[10px]" : "px-4 py-1.5 text-xs"} font-bold rounded text-white ${pdfBusy ? "bg-gray-400 cursor-not-allowed" : "bg-indigo-600 hover:bg-indigo-700 cursor-pointer"}`}
           >
-            {pdfBusy === "share" ? "PDF BAN RAHI HAI..." : "📤 SHARE (WHATSAPP / MAIL)"}
+            {pdfBusy === "share" ? "CREATING PDF..." : "📤 SHARE (WHATSAPP / MAIL)"}
           </button>
         </div>
       )}
@@ -1375,12 +1414,6 @@ export default function ConstructionPlanPreview() {
                 <span>PLOT AREA:</span>
                 <span>{Number(plotArea).toFixed(2)} SQFT.</span>
               </div>
-              <div className={`flex justify-between ${isMobile ? "text-[8px]" : "text-[10px]"} text-gray-600 mt-1`}>
-                <span>PLOT SIZE:</span>
-                <span>{(Math.abs(dimB - dimA) > 0.01 || Math.abs(dimD - dimC) > 0.01)
-                  ? `${dimA}' / ${dimB}' × ${dimC}' / ${dimD}'`
-                  : `${dimA}' × ${dimC}'`}</span>
-              </div>
             </div>
 
             <div className={`border border-black ${isMobile ? "p-1.5" : "p-2.5"} mb-2 bg-gray-50`}>
@@ -1471,5 +1504,6 @@ export default function ConstructionPlanPreview() {
 
       </div>
     </div>
+    </>
   );
 }

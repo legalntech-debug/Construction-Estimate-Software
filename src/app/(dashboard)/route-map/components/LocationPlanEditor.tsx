@@ -14,6 +14,7 @@ import type { BaseMode, Boundaries, LayoutData, MapStyle, MapViewState } from ".
 import { DEFAULT_CAD_STYLE } from "../../route-map-preview/engine/cad";
 import type { CadObject } from "../../route-map-preview/engine/cad";
 import { fitView } from "../../route-map-preview/engine/geoView";
+import { GOOGLE_MAPS_KEY } from "../../route-map-preview/engine/googleTiles";
 import {
   DEFAULT_LANDMARK_HEIGHT_FT,
   DEFAULT_LANDMARK_WIDTH_FT,
@@ -50,10 +51,15 @@ interface LocationPlanEditorProps {
   plotArea: string;
   // Khasra image of the sheet (shown on the location plan like on the sheet)
   insetImage: string | null;
+  // A picture supplied by the user for the satellite view (e.g. a screenshot of Google Maps); it replaces the automatic view
+  satellitePicture: string | null;
 }
 
 // Zoom level at which the plot is big enough to be handled with a finger or a mouse
 const PLOT_FOCUS_ZOOM = 19;
+// How wide (metres) a screenshot of Google Maps is on the ground until the user sets it, and the steps of moving it
+const DEFAULT_PICTURE_WIDTH_M = 250;
+const PICTURE_NUDGE_M = 3;
 const MM_TO_PX = 96 / 25.4;
 
 // Bigger handles on touch screens (the plot box can be moved and reshaped with a finger)
@@ -92,12 +98,16 @@ function MapBox({ box, children }: { box: { w: number; h: number }; children: Re
   );
 }
 
-export default function LocationPlanEditor({ plan, layout, setLayout, boundaries, sideDims, plotArea, insetImage }: LocationPlanEditorProps) {
+export default function LocationPlanEditor({ plan, layout, setLayout, boundaries, sideDims, plotArea, insetImage, satellitePicture }: LocationPlanEditorProps) {
   const [mode, setMode] = useState<EditMode>("none");
   const [plotDraft, setPlotDraft] = useState<LatLng[]>([]);
   const [message, setMessage] = useState("");
   // Satellite picture under the location plan, to check and trace the drawing (not printed)
   const [underlay, setUnderlay] = useState(false);
+  // Why Google could not be used (no key, key refused); Esri is shown then
+  const [satelliteIssue, setSatelliteIssue] = useState("");
+  // Height divided by width of the picture of the user, known when the picture is loaded
+  const [pictureAspect, setPictureAspect] = useState(0);
   // The plain street map takes over when the topo map cannot be loaded
   const [base, setBase] = useState<BaseMode>("topo");
   const satelliteApi = useRef<MapApi | null>(null);
@@ -145,10 +155,14 @@ export default function LocationPlanEditor({ plan, layout, setLayout, boundaries
     if (cad.command === "polyline" && cad.draft.length >= 2) cad.finishPolyline(false);
     cancelTool();
   };
-  // ESC does the same as CANCEL
+  // ESC does the same as CANCEL; Delete removes the selected object; Enter ends a polyline
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement | null)?.closest?.("input, textarea, select");
       if (e.key === "Escape" && activeTool) cancelTool();
+      if (typing) return;
+      if (e.key === "Delete" && cad.selectedId) cad.eraseSelected();
+      if (e.key === "Enter" && cad.command === "polyline" && cad.draft.length >= 2) cad.finishPolyline(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -320,6 +334,35 @@ export default function LocationPlanEditor({ plan, layout, setLayout, boundaries
   const enteredArea = Math.round(sidesArea(sideDims) || parseFloat(plotArea) || 0);
   const areaDiffers = enteredArea > 0 && Math.abs(outlineArea - enteredArea) / enteredArea > AREA_WARNING_SHARE;
   const summary = layout.main_road_summary;
+  // The screenshot of the user under the plan: centred on the entered coordinate (where the pin of Google Maps is), as wide on the
+  // ground as the user sets it, and moved by the nudge buttons
+  useEffect(() => {
+    if (!satellitePicture) {
+      setPictureAspect(0);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => setPictureAspect(img.naturalHeight / Math.max(img.naturalWidth, 1));
+    img.src = satellitePicture;
+  }, [satellitePicture]);
+  const pictureWidth = layout.picture_width_m ?? DEFAULT_PICTURE_WIDTH_M;
+  const underlayPicture = useMemo(() => {
+    const origin = plan.enteredSite;
+    if (!satellitePicture || !underlay || !pictureAspect || !origin) return null;
+    const metersPerLat = 111320;
+    const metersPerLng = 111320 * Math.cos((origin.lat * Math.PI) / 180);
+    const lat = origin.lat + (layout.picture_dy_m ?? 0) / metersPerLat;
+    const lng = origin.lng + (layout.picture_dx_m ?? 0) / metersPerLng;
+    const halfWidth = pictureWidth / 2 / metersPerLng;
+    const halfHeight = (pictureWidth * pictureAspect) / 2 / metersPerLat;
+    return {
+      src: satellitePicture,
+      bounds: [[lat - halfHeight, lng - halfWidth], [lat + halfHeight, lng + halfWidth]] as [[number, number], [number, number]],
+      opacity: layout.picture_opacity ?? 0.9,
+    };
+  }, [satellitePicture, underlay, pictureAspect, plan.enteredSite, pictureWidth, layout.picture_dx_m, layout.picture_dy_m, layout.picture_opacity]);
+  const nudgePicture = (dx: number, dy: number) => patch({ picture_dx_m: (layout.picture_dx_m ?? 0) + dx, picture_dy_m: (layout.picture_dy_m ?? 0) + dy });
+
   // Areas of the location plan that the blocks of the sheet cover: map texts keep away from them
   const keepOut = useMemo(() => planKeepOutPx(!!summary, !!insetImage), [summary, insetImage]);
 
@@ -361,17 +404,55 @@ export default function LocationPlanEditor({ plan, layout, setLayout, boundaries
             <button onClick={() => applyPreset(satelliteApi.current, SATELLITE_PRESETS.normal)} className={btn}>NORMAL</button>
             <button onClick={() => applyPreset(satelliteApi.current, SATELLITE_PRESETS.wide)} className={btn}>WIDE</button>
             <span className="text-[11px] sm:text-xs text-gray-600">You can also drag the map and use + / −. Road and place names are shown on the picture.</span>
+            <span className="basis-full" />
+            <span className="text-xs font-bold uppercase">PICTURE</span>
+            {([["esri", "ESRI (STANDARD)"], ["clarity", "ESRI CLARITY (NEWER)"]] as const).map(([id, label]) => (
+              <button key={id} onClick={() => { setSatelliteIssue(""); patch({ satellite_source: id }); }} className={(layout.satellite_source ?? "esri") === id ? btnOn : btn}>{label}</button>
+            ))}
+            <button
+              onClick={() => { setSatelliteIssue(""); patch({ satellite_source: "google" }); }}
+              disabled={!GOOGLE_MAPS_KEY}
+              className={`${layout.satellite_source === "google" ? btnOn : btn} ${btnOff}`}
+              title={GOOGLE_MAPS_KEY ? "The latest Google satellite pictures (with road and place names)" : "Needs a Google API key (see the note below)"}
+            >
+              GOOGLE (LATEST)
+            </button>
+            <a
+              href={`https://www.google.com/maps/@?api=1&map_action=map&center=${site.lat},${site.lng}&zoom=19&basemap=satellite`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${btn} inline-flex items-center`}
+            >
+              🌍 OPEN GOOGLE MAPS HERE
+            </a>
+            {satelliteIssue && <Hint>GOOGLE COULD NOT BE USED ({satelliteIssue}). ESRI IS SHOWN INSTEAD. Check the API key and that "Map Tiles API" is enabled in the Google Cloud project.</Hint>}
+            {!GOOGLE_MAPS_KEY && (
+              <Hint>
+                GOOGLE (LATEST) needs the API key of your Google Cloud project: enable "Map Tiles API", create a key, put it in .env.local as
+                NEXT_PUBLIC_GOOGLE_MAPS_API_KEY and restart the server. Without a key use the 🌍 button: take a screenshot of Google Maps there and add
+                it under PHOTOS as the SATELLITE PICTURE; it is printed, and it can also be shown under the plan (see VIEW).
+              </Hint>
+            )}
+            <Hint>
+              The Esri picture is older than Google's in some places. ESRI CLARITY is newer and sharper in many places (grey tiles mean it has no picture there).
+            </Hint>
           </div>
           <MapBox box={MAP_BOX_MM.satellite}>
-            <LeafletMap
-              site={site}
-              tile="satellite"
-              defaultZoom={DEFAULT_SATELLITE_ZOOM}
-              initialView={layout.satellite_view}
-              markerKind="pin"
-              onViewChange={handleSatelliteView}
-              apiRef={satelliteApi}
-            />
+            {satellitePicture ? (
+              <img src={satellitePicture} alt="Satellite picture" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+            ) : (
+              <LeafletMap
+                site={site}
+                tile="satellite"
+                defaultZoom={DEFAULT_SATELLITE_ZOOM}
+                initialView={layout.satellite_view}
+                markerKind="pin"
+                onViewChange={handleSatelliteView}
+                satelliteSource={layout.satellite_source}
+                onSatelliteFallback={setSatelliteIssue}
+                apiRef={satelliteApi}
+              />
+            )}
           </MapBox>
         </div>
 
@@ -431,6 +512,37 @@ export default function LocationPlanEditor({ plan, layout, setLayout, boundaries
               <input type="checkbox" checked={underlay} onChange={(e) => setUnderlay(e.target.checked)} className="w-4 h-4" />
               🛰 SHOW SATELLITE UNDER THE PLAN
             </label>
+            {underlay && satellitePicture && (
+              <>
+                <span className="basis-full" />
+                <span className="text-xs font-bold uppercase">YOUR PICTURE: WIDTH ON THE GROUND (M)</span>
+                <button onClick={() => patch({ picture_width_m: Math.max(20, Math.round(pictureWidth * 0.9)) })} className={btn}>−</button>
+                <input
+                  type="number"
+                  min={20}
+                  step={5}
+                  value={Math.round(pictureWidth)}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (v >= 20) patch({ picture_width_m: v });
+                  }}
+                  className="w-24 border border-black p-1 text-center bg-white min-h-[40px]"
+                />
+                <button onClick={() => patch({ picture_width_m: Math.round(pictureWidth * 1.1) })} className={btn}>+</button>
+                <span className="text-xs font-bold uppercase">MOVE</span>
+                <button onClick={() => nudgePicture(-PICTURE_NUDGE_M, 0)} className={btn}>◀</button>
+                <button onClick={() => nudgePicture(0, PICTURE_NUDGE_M)} className={btn}>▲</button>
+                <button onClick={() => nudgePicture(0, -PICTURE_NUDGE_M)} className={btn}>▼</button>
+                <button onClick={() => nudgePicture(PICTURE_NUDGE_M, 0)} className={btn}>▶</button>
+                <span className="text-xs font-bold uppercase">SEE-THROUGH</span>
+                <input type="range" min={0.2} max={1} step={0.05} value={layout.picture_opacity ?? 0.9} onChange={(e) => patch({ picture_opacity: parseFloat(e.target.value) })} className="w-32" />
+                <Hint>
+                  Your screenshot is placed with its centre on the coordinate (where the pin of Google Maps is). Change the width until the roads and
+                  buildings of the picture match the lines of the plan (the scale bar of Google Maps tells the distance), then move it with the arrows.
+                  Then trace the property, the pond border and the route with the DRAW tools.
+                </Hint>
+              </>
+            )}
             {underlay && (
               <Hint>
                 The plan is now see-through, so the satellite picture (with road and place names) can be checked and traced: draw a pond
@@ -547,18 +659,26 @@ export default function LocationPlanEditor({ plan, layout, setLayout, boundaries
               mainRoad={mainRoad}
               keepOut={keepOut}
               pointPick={{
-                active: mode === "plotPlace" || cad.command !== "none",
-                onPick: (p, context) => (mode === "plotPlace" ? placePlotAt(p) : cad.handlePick(p, context)),
+                // With no tool running a click still picks a drawn object (and selects it)
+                active: mode === "plotPlace" || cad.command !== "none" || (mode === "none" && cadObjects.length > 0),
+                onPick: (p, context) => {
+                  if (mode === "plotPlace") placePlotAt(p);
+                  else if (cad.command !== "none") cad.handlePick(p, context);
+                  else cad.selectAt(p, context);
+                },
               }}
               onTopoReady={readRoadsFromMap}
               cad={{
                 objects: cadObjects,
                 selectedIds: cad.selectedId ? [cad.selectedId] : [],
-                draft: cad.draft.length > 0 ? { preview: cad.preview, points: cad.draft } : null,
+                draft: cad.draft.length > 0 ? cad.draftInfo : null,
                 edit: cad.edit,
               }}
               underlay={underlay}
               textScale={layout.text_scale}
+              satelliteSource={layout.satellite_source}
+              onSatelliteFallback={setSatelliteIssue}
+              underlayPicture={underlayPicture}
               onUserView={() => patch({ route_view_auto: false })}
               statusChip={plan.status.busy ? plan.status.message : ""}
               onTopoFailed={() => {

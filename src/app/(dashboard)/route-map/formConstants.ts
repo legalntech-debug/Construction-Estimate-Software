@@ -29,6 +29,11 @@ export const LAYOUT_KEYS: (keyof LayoutData)[] = [
   "route_view_auto",
   "map_texts",
   "text_scale",
+  "satellite_source",
+  "picture_width_m",
+  "picture_dx_m",
+  "picture_dy_m",
+  "picture_opacity",
 ];
 
 // Boundary rows rendered in the form, in the order they appear on the location plan

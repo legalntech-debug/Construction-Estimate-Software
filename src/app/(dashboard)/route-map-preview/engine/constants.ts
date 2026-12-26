@@ -29,6 +29,10 @@ export const LEAFLET_VERSION = "1.9.4";
 export const SATELLITE_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
 // Esri: which satellite tiles exist (tilemap), and the transparent layers with road names and place names that are drawn
 // over the satellite picture (like the hybrid view of Google Maps)
+// Esri Clarity: a newer, sharper picture in many places (it may have no picture where the standard one has)
+export const SATELLITE_TILES_CLARITY = "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+// sessionStorage key of a picture that the user supplies for the satellite view (e.g. a screenshot of Google Maps)
+export const SATELLITE_PICTURE_STORAGE_KEY = "routeMapSatellitePicture";
 export const SATELLITE_TILEMAP_URL = "https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tilemap";
 export const SATELLITE_ROAD_NAMES_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}";
 export const SATELLITE_PLACE_NAMES_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}";

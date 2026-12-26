@@ -10,6 +10,9 @@ export type BaseMode = "topo" | "tiles";
 // layout = schematic drawing (roads with names, landmark areas hatched, no house outlines); lines = black line drawing with every
 // house; colour = coloured map
 export type MapStyle = "layout" | "lines" | "colour";
+// Where the satellite pictures come from: Esri World Imagery (standard), Esri Clarity (newer, sharper in many places) or Google (the
+// latest pictures; needs the API key of a Google Cloud project)
+export type SatelliteSource = "esri" | "clarity" | "google";
 
 export interface MapViewState {
   lat: number;
@@ -57,6 +60,7 @@ export interface LayoutData {
   satellite_view?: MapViewState;
   route_view?: MapViewState;
   map_style?: MapStyle;
+  satellite_source?: SatelliteSource;
   // Plot outline drawn, moved or fitted to a building by hand. Without it the outline is built from the side lengths.
   plot_polygon?: LatLng[];
   // Plot angle (degrees, clockwise) chosen by hand; it is taken from the nearest road when this is empty
@@ -78,6 +82,12 @@ export interface LayoutData {
   // Size of the texts that the plan makes by itself (boundaries, route distance, road name, names of site and landmarks):
   // 1 = normal
   text_scale?: number;
+  // The picture of the user (screenshot of Google Maps) shown under the plan: how wide it is on the ground (metres), how far it is
+  // moved east and north (metres) and how see-through it is
+  picture_width_m?: number;
+  picture_dx_m?: number;
+  picture_dy_m?: number;
+  picture_opacity?: number;
   // The view of the location plan is framed automatically (site, route and main road on the sheet) until the user moves it
   route_view_auto?: boolean;
   // Names written on the map by hand

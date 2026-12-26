@@ -27,8 +27,8 @@ export type CadCommand = "none" | "line" | "polyline" | "rect" | "circle" | "tex
 const FEET_TO_METERS = 0.3048;
 // How many steps UNDO can go back
 const UNDO_STEPS = 40;
-// Distance (pixels) within which a click picks an object or snaps to a corner
-const PICK_PX = 10;
+// Distance (pixels) within which a click picks an object or snaps to a corner; a finger needs more room than a mouse
+const pickPx = () => (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? 18 : 10);
 
 interface CadToolsInput {
   objects: CadObject[];
@@ -171,7 +171,7 @@ export function useCadTools({ objects, setObjects, plotAngle, snapPoints, cutter
 
   // ---- a click on the map ----
   const handlePick = (rawPoint: LatLng, context: { metersPerPx: number }) => {
-    const tol = PICK_PX * context.metersPerPx;
+    const tol = pickPx() * context.metersPerPx;
     const p = snapPoint(rawPoint, [...snapCandidates(objects), ...snapPoints], tol);
 
     switch (command) {
@@ -221,7 +221,7 @@ export function useCadTools({ objects, setObjects, plotAngle, snapPoints, cutter
         return;
       }
       case "select": {
-        const hit = hitTest(objects, rawPoint, tol);
+        const hit = hitTest(objects, rawPoint, tol, context.metersPerPx);
         setSelectedId(hit ? hit.id : null);
         if (hit) setStyle(hit.style);
         setMessage(hit ? "SELECTED: change its colour, thickness, line type or hatch below. Press ERASE to delete it" : PROMPTS.select);
@@ -306,7 +306,40 @@ export function useCadTools({ objects, setObjects, plotAngle, snapPoints, cutter
   };
 
   // The selected object gets handles on the map (not while another object is being drawn)
-  const edit = { object: draft.length === 0 ? selected : null, onChange: updateObject };
+  // Handles are shown only while the object is being adjusted (SELECT): in TRIM, OFFSET, ERASE, MOVE and the drawing commands the
+  // handles would take the clicks that are meant for the object
+  const edit = { object: draft.length === 0 && command === "select" ? selected : null, onChange: updateObject };
+  // The object follows the cursor while it is drawn
+  const draftInfo = useMemo(
+    () => ({
+      preview: command === "polyline" && draft.length >= 2 ? ({ id: "draft", kind: "polyline", pts: draft, style } as CadObject) : null,
+      points: draft,
+      kind: command === "line" || command === "polyline" || command === "rect" || command === "circle" ? command : undefined,
+      style,
+      rectAngle: alignToPlot ? plotAngle : 0,
+    }),
+    [command, draft, style, alignToPlot, plotAngle]
+  );
+
+  // A click on the map while no tool is running: a drawn object under the click is selected (with its handles), like clicking an object in a CAD program
+  const selectAt = (rawPoint: LatLng, context: { metersPerPx: number }) => {
+    const hit = hitTest(objects, rawPoint, pickPx() * context.metersPerPx, context.metersPerPx);
+    if (!hit) {
+      setSelectedId(null);
+      return;
+    }
+    setSelectedId(hit.id);
+    setStyle(hit.style);
+    setCommandState("select");
+    setMessage("SELECTED: drag the handles to adjust it, ✥ to move it, ↻ to turn it. Press Delete to remove it.");
+  };
+
+  // Deletes the selected object (Delete key)
+  const eraseSelected = () => {
+    if (!selectedId) return;
+    change((prev) => prev.filter((o) => o.id !== selectedId));
+    setSelectedId(null);
+  };
 
   // What the map shows while an object is being drawn: the points clicked so far
   const preview: CadObject | null =
@@ -314,7 +347,7 @@ export function useCadTools({ objects, setObjects, plotAngle, snapPoints, cutter
 
   return {
     command, setCommand, style, updateStyle, textSizePx, font, bold, updateText, offsetFt, setOffsetFt, alignToPlot, setAlignToPlot,
-    draft, preview, edit, selectedId, setSelectedId, selected, message, handlePick, finishPolyline, undo, clearAll,
+    draft, preview, draftInfo, selectAt, eraseSelected, edit, selectedId, setSelectedId, selected, message, handlePick, finishPolyline, undo, clearAll,
     updateSelectedText, updateSelectedAngle, updateSelectedWrap, rotateSelected, addObject: add, cancel,
     canUndo: undoStack.current.length > 0, isClosed: selected ? isClosedShape(selected) : false,
   };

@@ -49,7 +49,7 @@ export default function PlotSketch({ boundaries, dims, plotAngle = 0 }: { bounda
   const DIM_OFFSET = 10; // dimension line distance from the plot edge (or from the road edge)
   const DIM_ZONE = 24; // space reserved for the dimension line and its extension lines
   const TEXT_GAP = 8;
-  const PAD = 10;
+  const PAD = 5;
   const MIN_PLOT = 64;
 
   // Quarter turns (clockwise) needed to bring the road side to the bottom; no road side keeps the north-up drawing
@@ -73,8 +73,9 @@ export default function PlotSketch({ boundaries, dims, plotAngle = 0 }: { bounda
 
   // Boundary text blocks. Horizontal blocks may be wider than the plot; vertical blocks are kept within the plot
   // height so they can never run into the top / bottom blocks.
-  const horizontalMax = Math.max(w + 80, 210);
-  const verticalMax = Math.max(h, 70);
+  // Long texts go to more lines instead of making the drawing small: the plot gets the room
+  const horizontalMax = Math.max(w * 2 + 40, 150);
+  const verticalMax = Math.max(h * 1.15, 60);
 
   const S = [0, 1, 2, 3].map((pos) => {
     const side = sideAt(pos);

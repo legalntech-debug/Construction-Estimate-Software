@@ -141,11 +141,28 @@ const distanceToPolylineXY = (pts: XY[], q: XY) => {
   return best;
 };
 
-// Distance (metres) from a point to an object
-export const distanceToObject = (o: CadObject, p: LatLng): number => {
+// Size (metres) of a text as it is drawn: about 0.62 of the text height per letter, lines typed or wrapped
+const textBoxM = (o: CadObject, metersPerPx: number) => {
+  const size = o.textSizePx ?? 13;
+  const perLine = (o.text || "").split("\n");
+  const widthPx = Math.max(1, ...perLine.map((l) => l.length * size * 0.62));
+  const wrapped = o.wrapPx && o.wrapPx > 0 ? perLine.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * size * 0.62) / o.wrapPx!)), 0) : perLine.length;
+  const w = (o.wrapPx && o.wrapPx > 0 ? Math.min(widthPx, o.wrapPx) : widthPx) + 8;
+  return { w: w * metersPerPx, h: (wrapped * size * 1.25 + 6) * metersPerPx };
+};
+
+// Distance (metres) from a point to an object. A text counts as the box that it covers on the map (metersPerPx: size of a pixel).
+export const distanceToObject = (o: CadObject, p: LatLng, metersPerPx = 0.3): number => {
   const f = frameAt(o.pts[0]);
   const q = f.toXY(p);
-  if (o.kind === "text") return len(sub(q, f.toXY(o.pts[0])));
+  if (o.kind === "text") {
+    const box = textBoxM(o, metersPerPx);
+    const th = toRad(o.angleDeg ?? 0);
+    // The click in the frame of the text (the text is turned clockwise by its angle)
+    const x = q[0] * Math.cos(th) - q[1] * Math.sin(th);
+    const y = q[0] * Math.sin(th) + q[1] * Math.cos(th);
+    return Math.hypot(Math.max(Math.abs(x) - box.w / 2, 0), Math.max(Math.abs(y) - box.h / 2, 0));
+  }
   if (o.kind === "circle") return Math.abs(len(q) - (o.radiusM ?? 0));
   return distanceToPolylineXY(objectPolyline(o).map(f.toXY), q);
 };
@@ -162,11 +179,11 @@ const insidePolygonXY = (pts: XY[], q: XY) => {
 
 // The object nearest to a point, when it is within tolM metres. When no edge is that near, a click inside a filled
 // (hatched) shape picks the smallest such shape.
-export const hitTest = (objects: CadObject[], p: LatLng, tolM: number): CadObject | null => {
+export const hitTest = (objects: CadObject[], p: LatLng, tolM: number, metersPerPx = 0.3): CadObject | null => {
   let best: CadObject | null = null;
   let bestD = tolM;
   objects.forEach((o) => {
-    const d = distanceToObject(o, p);
+    const d = distanceToObject(o, p, metersPerPx);
     if (d <= bestD) {
       bestD = d;
       best = o;
@@ -486,3 +503,21 @@ export const legacyToCadObjects = (
   ),
   ...texts.map((t): CadObject => ({ id: `text-${t.id}`, kind: "text", pts: [t.at], text: t.text, textSizePx: 13, font: "Arial", bold: true, angleDeg: 0, style: DEFAULT_CAD_STYLE })),
 ];
+
+// The object as it would be made if the next click came at `cursor`: it follows the cursor while the user draws (rubber
+// band). `points` are the points that were already clicked. Null when there is nothing to show yet.
+export const previewObject = (
+  kind: "line" | "polyline" | "rect" | "circle",
+  points: LatLng[],
+  cursor: LatLng,
+  style: CadStyle,
+  rectAngle = 0
+): CadObject | null => {
+  if (points.length === 0) return null;
+  const id = "preview";
+  if (kind === "line") return { id, kind: "line", pts: [points[0], cursor], style };
+  if (kind === "polyline") return { id, kind: "polyline", pts: [...points, cursor], style };
+  if (kind === "rect") return { id, kind: "rect", pts: rectCorners(points[0], cursor, rectAngle), style };
+  const radiusM = len(frameAt(points[0]).toXY(cursor));
+  return radiusM > 0.01 ? { id, kind: "circle", pts: [points[0]], radiusM, style } : null;
+};

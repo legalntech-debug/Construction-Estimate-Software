@@ -34,9 +34,11 @@ interface RouteMapSheetProps {
   data: RouteMapData;
   photos: string[];
   insetImage: string | null;
+  // Picture of the user for the satellite view; it is printed instead of the automatic view
+  satellitePicture?: string | null;
 }
 
-export default function RouteMapSheet({ data, photos, insetImage }: RouteMapSheetProps) {
+export default function RouteMapSheet({ data, photos, insetImage, satellitePicture }: RouteMapSheetProps) {
   // The plain street map takes over when the topo map cannot be loaded
   const [base, setBase] = useState<BaseMode>("topo");
 
@@ -104,14 +106,19 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
         <div style={{ display: "grid", gridTemplateRows: "38fr 62fr", minWidth: 0, minHeight: 0, borderRight: "0.3mm solid #000" }}>
           <div style={{ display: "grid", gridTemplateColumns: "66fr 34fr", minWidth: 0, minHeight: 0, borderBottom: "0.3mm solid #000" }}>
             <div style={cell()}>
-              <LeafletMap
-                site={site}
-                tile="satellite"
-                defaultZoom={DEFAULT_SATELLITE_ZOOM}
-                initialView={data.satellite_view}
-                markerKind="pin"
-                interactive={false}
-              />
+              {satellitePicture ? (
+                <img src={satellitePicture} alt="Satellite picture" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+              ) : (
+                <LeafletMap
+                  site={site}
+                  tile="satellite"
+                  defaultZoom={DEFAULT_SATELLITE_ZOOM}
+                  initialView={data.satellite_view}
+                  markerKind="pin"
+                  interactive={false}
+                  satelliteSource={data.satellite_source}
+                />
+              )}
             </div>
             <div style={cell({ borderLeft: "0.3mm solid #000" })}>
               <PhotoPanel photos={photos} />
@@ -144,7 +151,7 @@ export default function RouteMapSheet({ data, photos, insetImage }: RouteMapShee
         </div>
 
         {/* RIGHT COLUMN */}
-        <div style={{ display: "grid", gridTemplateRows: "34.5fr 4fr 44fr 17.5fr", minWidth: 0, minHeight: 0 }}>
+        <div style={{ display: "grid", gridTemplateRows: "32fr 4fr 52fr 12fr", minWidth: 0, minHeight: 0 }}>
           <div style={cell({ padding: "3mm 3mm 2mm", boxSizing: "border-box" })}>
             <div style={{ color: CYAN, fontWeight: 700, fontSize: SHEET_FONT.title, textAlign: "center", lineHeight: 1.15, marginBottom: "4mm" }}>
               ROUTE MAP / KEY PLAN / LOCATION PLAN

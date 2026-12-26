@@ -12,10 +12,10 @@ import { useEffect, useRef, useState } from "react";
 import { bearingDeg, haversineMeters, pointInRing, routeLengthMeters } from "../engine/routeMapGeo";
 import type { LatLng, RoadWay } from "../engine/routeMapGeo";
 import { roadsFromFeatures } from "../engine/tileRoads";
-import type { BaseMode, Boundaries, MainRoadLabel, MapStyle, MapText, MapViewState } from "../engine/types";
+import type { BaseMode, Boundaries, MainRoadLabel, MapStyle, MapText, MapViewState, SatelliteSource } from "../engine/types";
 import {
   GREEN_HATCH_ID, LABEL_YELLOW, MAP_FONT_PX, OSM_ATTRIBUTION, PLOT_LABEL_SHORT, PRINT_PREPARE_EVENT, ROUTE_COLOR,
-  SATELLITE_PLACE_NAMES_TILES, SATELLITE_ROAD_NAMES_TILES, SATELLITE_TILES, STREET_TILES,
+  STREET_TILES,
 } from "../engine/constants";
 import {
   TEXT_HALO_BLACK, TEXT_HALO_WHITE, addHtmlMarker, ensureHatchPattern, ensurePattern, loadLeaflet, mapLabelHtml,
@@ -23,11 +23,11 @@ import {
 } from "../engine/leafletSupport";
 import { escapeHtml, measureText, wrapByWidth } from "../engine/helpers";
 import { HATCH_IMAGE_ID, WATER_IMAGE_ID, createTopoLayer, hatchImage, waterImage } from "../engine/topoStyle";
-import { bestSatelliteZoom } from "../engine/satelliteZoom";
-import { circlePolygon, dashArrayFor, gripsOf, lineWeightPx, objectPolyline } from "../engine/cad";
-import type { CadObject } from "../engine/cad";
+import { addSatelliteLayers } from "../engine/satelliteLayers";
+import { circlePolygon, dashArrayFor, gripsOf, lineWeightPx, objectPolyline, previewObject, snapCandidates, snapPoint } from "../engine/cad";
+import type { CadObject, CadStyle } from "../engine/cad";
 import { ringCenter, simplifyRing } from "../engine/plotShape";
-import { edgeFacing, firstFreeCandidate, fitLabelInRing, lineTouchesBox, placeAround, placeBoundaryLabels, readableAngle, turnedBox } from "../engine/labelLayout";
+import { edgeFacing, firstFreeCandidate, fitLabelInRing, lineTouchesBox, placeAround, placeBoundaryLabels, readableAngle, splitInTwoLines, turnedBox } from "../engine/labelLayout";
 import type { LabelRect, PxPoint } from "../engine/labelLayout";
 
 // Boundary labels around the plot are shown from this zoom level on
@@ -36,6 +36,9 @@ const BOUNDARY_LABEL_MAX_WIDTH = 110;
 const BOUNDARY_LABEL_LINE_HEIGHT = 11;
 // A route shorter than this (plot on the main road) gets no distance text
 const MIN_ROUTE_LABEL_M = 15;
+// The text of a label is wider on the screen than the measure says (heavier letters): a little room is kept
+const LABEL_WIDTH_SAFETY = 1.12;
+
 // Deepest zoom: the pictures of the maps are enlarged beyond their own detail
 const MAX_MAP_ZOOM = 21;
 // Border of the proposed site: yellow, with a thin black edge under it so that it can be seen on white and on pictures
@@ -176,11 +179,18 @@ interface LeafletMapProps {
   cad?: {
     objects: CadObject[];
     selectedIds?: string[];
-    draft?: { preview: CadObject | null; points: LatLng[] } | null;
+    // kind, style and rectAngle let the map show the object following the cursor while it is drawn (rubber band)
+    draft?: { preview: CadObject | null; points: LatLng[]; kind?: "line" | "polyline" | "rect" | "circle"; style?: CadStyle; rectAngle?: number } | null;
     edit?: { object: CadObject | null; onChange: (o: CadObject) => void };
   };
   // Size of the texts that the plan makes by itself (1 = normal)
   textScale?: number;
+  // Where the satellite pictures come from
+  satelliteSource?: SatelliteSource;
+  // Called with the reason when Google cannot be used (no key, key refused) and Esri is shown instead
+  onSatelliteFallback?: (reason: string) => void;
+  // Editor: a picture of the user (screenshot of Google Maps) shown under the plan instead of the satellite tiles, placed by its corners
+  underlayPicture?: { src: string; bounds: [[number, number], [number, number]]; opacity: number } | null;
   // Editor: the satellite picture is shown under the drawing, so the drawing can be checked and traced against it (not printed)
   underlay?: boolean;
   // Message shown on the map while data loads or when it is unavailable (screen only)
@@ -210,7 +220,7 @@ const handleHtml = (kind: "vertex" | "mid" | "move") => {
 const geoJsonRing = (coords: number[][]): LatLng[] => coords.map(([lng, lat]) => ({ lat, lng }));
 
 export default function LeafletMap({
-  site, tile, base = "topo", mapStyle = "layout", defaultZoom, initialView, markerKind, interactive = true, plot, landmarks, mainRoad, texts, cad, underlay, textScale,
+  site, tile, base = "topo", mapStyle = "layout", defaultZoom, initialView, markerKind, interactive = true, plot, landmarks, mainRoad, texts, cad, underlay, textScale, satelliteSource, onSatelliteFallback, underlayPicture,
   keepOut, pointPick, onUserView, statusChip, onTopoFailed, onTopoReady, onViewChange, route, apiRef,
 }: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -237,6 +247,7 @@ export default function LeafletMap({
   const mainRoadRef = useRef(mainRoad);
   const onUserViewRef = useRef(onUserView);
   const cadEditRef = useRef(cad?.edit);
+  const onSatelliteFallbackRef = useRef(onSatelliteFallback);
   // The label routine of the current drawing; the topo map calls it when it has drawn new roads, so that texts keep off them
   const relabelRef = useRef<(() => void) | null>(null);
   const plotRef = useRef(plot);
@@ -250,6 +261,7 @@ export default function LeafletMap({
   mainRoadRef.current = mainRoad;
   onUserViewRef.current = onUserView;
   cadEditRef.current = cad?.edit;
+  onSatelliteFallbackRef.current = onSatelliteFallback;
   plotRef.current = plot;
 
   // Map creation
@@ -285,18 +297,7 @@ export default function LeafletMap({
         map.createPane("rmRoads").style.zIndex = "350";
         map.createPane("rmShapes").style.zIndex = "390";
 
-        if (tile === "satellite") {
-          // Esri has no pictures at the closest zoom levels in every place; the closest level that has them is used, and
-          // closer views enlarge that picture instead of showing grey "Map data not yet available" tiles
-          bestSatelliteZoom(site.lat, site.lng).then((nativeZoom) => {
-            if (!mapRef.current) return;
-            const common = { maxZoom: MAX_MAP_ZOOM, maxNativeZoom: nativeZoom };
-            L.tileLayer(SATELLITE_TILES, { ...common, attribution: "Tiles © Esri" }).addTo(mapRef.current);
-            // Road names and place names over the picture (like the hybrid view of Google Maps)
-            L.tileLayer(SATELLITE_ROAD_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }).addTo(mapRef.current);
-            L.tileLayer(SATELLITE_PLACE_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }).addTo(mapRef.current);
-          });
-        } else {
+        if (tile !== "satellite") {
           map.attributionControl.addAttribution(OSM_ATTRIBUTION);
           overlayLayerRef.current = L.layerGroup();
         }
@@ -830,24 +831,41 @@ export default function LeafletMap({
       // 1. Names of the plot and of the landmarks: inside the outline when they fit, otherwise beside it
       const placeName = (o: (typeof outlines)[number]) => {
         const fullName = o.it.labels[0];
-        let label = fullName;
+        let shown: string[] = [fullName];
         let fit = null as ReturnType<typeof fitLabelInRing>;
         for (const candidate of o.it.labels) {
-          fit = fitLabelInRing(o.px, measureText(candidate, 100) / 100, { maxFont: fs(NAME_MAX_FONT), minFont: fs(NAME_MIN_FONT) });
-          label = candidate;
-          if (fit) break;
+          // The name in one line, or in two lines when that makes it bigger
+          const variants: string[][] = [[candidate]];
+          const two = splitInTwoLines(candidate);
+          if (two) variants.push(two);
+          let best: ReturnType<typeof fitLabelInRing> = null;
+          let bestLines = variants[0];
+          for (const lines of variants) {
+            const widest = Math.max(...lines.map((l) => measureText(l, 100) / 100)) * LABEL_WIDTH_SAFETY;
+            const f = fitLabelInRing(o.px, widest, { maxFont: fs(NAME_MAX_FONT), minFont: fs(NAME_MIN_FONT), lines: lines.length });
+            if (f && (!best || f.fontPx > best.fontPx + 0.5)) {
+              best = f;
+              bestLines = lines;
+            }
+          }
+          if (best) {
+            fit = best;
+            shown = bestLines;
+            break;
+          }
         }
         if (fit) {
           const at = toLatLng(fit.x, fit.y);
-          const html = mapLabelHtml(label, {
+          const html = mapLabelHtml(shown.join("\n"), {
             shift: `translate(-50%,-50%) rotate(${fit.angleDeg.toFixed(1)}deg)`,
-            font: `800 ${fit.fontPx.toFixed(1)}px/1 Arial,sans-serif`,
+            font: `800 ${fit.fontPx.toFixed(1)}px/1.05 Arial,sans-serif`,
             color: LABEL_YELLOW,
             halo: TEXT_HALO_BLACK,
+            extraStyle: "white-space:pre;text-align:center",
           });
           addHtmlMarker(L, nameGroup, at, html);
-          const w = (measureText(label, 100) / 100) * fit.fontPx;
-          return { x: fit.x, y: fit.y, w: Math.max(w, fit.fontPx) + 2, h: Math.max(w, fit.fontPx) * 0.6 + 2 };
+          const w = Math.max(...shown.map((l) => measureText(l, 100) / 100)) * fit.fontPx;
+          return turnedBox(fit.x, fit.y, w + 4, shown.length * fit.fontPx * 1.05 + 4, fit.angleDeg);
         }
         // Does not fit: written beside the outline, never lost
         const font = fs(MAP_FONT_PX.small) + 1;
@@ -1114,8 +1132,10 @@ export default function LeafletMap({
       const now = performance.now();
       if (!final && now - lastSent < 50) return;
       lastSent = now;
+      if (pointers.size === 0) return;
       const turn = pointers.size >= 2 ? twist() - base.angle : 0;
       const m = middle();
+      if (!Number.isFinite(turn) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
       const cos = Math.cos(turn);
       const sin = Math.sin(turn);
       ring = base.ring.map((p) => {
@@ -1132,7 +1152,6 @@ export default function LeafletMap({
     };
     const finish = () => {
       if (!gesture) return;
-      send(true);
       gesture = false;
       base = null;
       if (wasDragging) map.dragging.enable();
@@ -1172,13 +1191,11 @@ export default function LeafletMap({
     };
     const onUp = (e: PointerEvent) => {
       if (!pointers.has(e.pointerId)) return;
+      // The last position is sent while the lifted finger still counts
+      send(true);
       pointers.delete(e.pointerId);
       if (pointers.size === 0) finish();
-      else {
-        // One finger is left: the plot goes on from where it is
-        send(true);
-        rebase();
-      }
+      else rebase();
     };
     el.addEventListener("pointerdown", onDown, true);
     el.addEventListener("pointermove", onMove);
@@ -1250,25 +1267,90 @@ export default function LeafletMap({
     if (gl) applyUnderlayPaint(gl, !!underlay, mapStyle === "layout");
     if (!underlay) return;
     let cancelled = false;
-    const layers: any[] = [];
+    let layers: any[] = [];
     if (!map.getPane("rmUnderlay")) map.createPane("rmUnderlay").style.zIndex = "150";
-    bestSatelliteZoom(site.lat, site.lng).then((nativeZoom) => {
-      if (cancelled || !mapRef.current) return;
-      const common = { pane: "rmUnderlay", maxZoom: MAX_MAP_ZOOM, maxNativeZoom: nativeZoom };
-      [
-        L.tileLayer(SATELLITE_TILES, common),
-        L.tileLayer(SATELLITE_ROAD_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }),
-        L.tileLayer(SATELLITE_PLACE_NAMES_TILES, { ...common, maxNativeZoom: Math.min(nativeZoom, 18) }),
-      ].forEach((layer) => {
-        layer.addTo(mapRef.current);
-        layers.push(layer);
+    if (underlayPicture) {
+      layers = [L.imageOverlay(underlayPicture.src, underlayPicture.bounds, { pane: "rmUnderlay", opacity: underlayPicture.opacity, interactive: false }).addTo(map)];
+    } else {
+      addSatelliteLayers(L, map, satelliteSource, site, {
+        pane: "rmUnderlay",
+        maxZoom: MAX_MAP_ZOOM,
+        isCancelled: () => cancelled,
+        onFallback: (reason) => onSatelliteFallbackRef.current?.(reason),
+      }).then((added) => {
+        if (cancelled) added.forEach((layer) => map.removeLayer(layer));
+        else layers = added;
       });
+    }
+    return () => {
+      cancelled = true;
+      layers.forEach((layer) => map.removeLayer(layer));
+    };
+  }, [ready, underlay, base, mapStyle, glStatus, tile, satelliteSource, underlayPicture?.src, underlayPicture?.opacity, JSON.stringify(underlayPicture?.bounds)]);
+
+  // Rubber band: while an object is drawn it follows the cursor (like in a CAD program), and a green ring shows a corner or an end
+  // that the next click snaps to
+  useEffect(() => {
+    const L = window.L;
+    const map = mapRef.current;
+    if (!ready || !L || !map || !pointPick?.active) return;
+    const group = L.layerGroup().addTo(map);
+    let ghost: any = null;
+    let mark: any = null;
+    const candidates: LatLng[] = [...snapCandidates(cad?.objects || []), ...(plot?.ring || [])];
+    const draft = cad?.draft;
+    const clear = () => {
+      if (ghost) group.removeLayer(ghost);
+      if (mark) group.removeLayer(mark);
+      ghost = null;
+      mark = null;
+    };
+    const onMove = (e: any) => {
+      clear();
+      const metersPerPx = (156543.03392 * Math.cos((e.latlng.lat * Math.PI) / 180)) / 2 ** map.getZoom();
+      const raw = { lat: e.latlng.lat, lng: e.latlng.lng };
+      const point = snapPoint(raw, candidates, 10 * metersPerPx);
+      if (point !== raw) {
+        mark = L.circleMarker([point.lat, point.lng], { radius: 7, color: "#16a34a", weight: 2, fill: false, interactive: false, className: "no-print" }).addTo(group);
+      }
+      if (draft?.kind && draft.style && draft.points.length > 0) {
+        const o = previewObject(draft.kind, draft.points, point, draft.style, draft.rectAngle ?? 0);
+        if (o) {
+          const style = { color: "#2563eb", weight: 1.5, dashArray: "6 4", interactive: false, className: "no-print", fill: false };
+          ghost = o.kind === "circle" ? L.circle(toLL(o.pts[0]), { ...style, radius: o.radiusM ?? 0 }) : L.polyline(objectPolyline(o).map(toLL), style);
+          ghost.addTo(group);
+        }
+      }
+    };
+    map.on("mousemove", onMove);
+    map.on("mouseout", clear);
+    return () => {
+      map.off("mousemove", onMove);
+      map.off("mouseout", clear);
+      map.removeLayer(group);
+    };
+  }, [ready, pointPick?.active, cad?.draft, cad?.objects, plot?.ring]);
+
+  // Satellite view: the pictures of the chosen source with the road and place names (made again when the source is changed)
+  useEffect(() => {
+    const L = window.L;
+    const map = mapRef.current;
+    if (!ready || !L || !map || tile !== "satellite") return;
+    let cancelled = false;
+    let layers: any[] = [];
+    addSatelliteLayers(L, map, satelliteSource, site, {
+      maxZoom: MAX_MAP_ZOOM,
+      isCancelled: () => cancelled,
+      onFallback: (reason) => onSatelliteFallbackRef.current?.(reason),
+    }).then((added) => {
+      if (cancelled) added.forEach((layer) => map.removeLayer(layer));
+      else layers = added;
     });
     return () => {
       cancelled = true;
       layers.forEach((layer) => map.removeLayer(layer));
     };
-  }, [ready, underlay, base, mapStyle, glStatus, tile]);
+  }, [ready, tile, satelliteSource, site.lat, site.lng]);
 
   // Cursor feedback while drawing / adding landmarks / picking the main road / drawing the plot
   const picking = !!route?.drawing || !!landmarks?.adding || !!texts?.adding || !!mainRoad?.picking || !!plot?.draw?.active || !!pointPick?.active;

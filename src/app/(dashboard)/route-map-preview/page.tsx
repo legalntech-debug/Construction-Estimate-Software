@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { RouteMapData } from "./engine/types";
-import { INSET_STORAGE_KEY, PHOTOS_STORAGE_KEY, PRINT_PREPARE_EVENT, PRINT_SETTLE_MS, RETURN_TO_FORM_FLAG, ROUTE_MAP_TYPE, STORAGE_KEY } from "./engine/constants";
+import { INSET_STORAGE_KEY, PHOTOS_STORAGE_KEY, PRINT_PREPARE_EVENT, PRINT_SETTLE_MS, RETURN_TO_FORM_FLAG, ROUTE_MAP_TYPE, SATELLITE_PICTURE_STORAGE_KEY, STORAGE_KEY } from "./engine/constants";
 import { printSheet } from "./engine/printSheet";
 import RouteMapSheet from "./components/RouteMapSheet";
 import SheetViewport from "./components/SheetViewport";
@@ -30,6 +30,7 @@ export default function RouteMapFinalViewPage() {
   const [data, setData] = useState<RouteMapData | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
   const [insetImage, setInsetImage] = useState<string | null>(null);
+  const [satellitePicture, setSatellitePicture] = useState<string | null>(null);
   // Scaled to the screen by default, so the sheet is usable on a phone as well as on a computer
   const [viewMode, setViewMode] = useState<ViewMode>("fit");
 
@@ -54,6 +55,7 @@ export default function RouteMapFinalViewPage() {
       const savedPhotos = sessionStorage.getItem(PHOTOS_STORAGE_KEY);
       if (savedPhotos) setPhotos(JSON.parse(savedPhotos));
       setInsetImage(sessionStorage.getItem(INSET_STORAGE_KEY));
+      setSatellitePicture(sessionStorage.getItem(SATELLITE_PICTURE_STORAGE_KEY));
     } catch (e) {
       console.error("Failed to load route map data:", e);
       router.replace("/route-map");
@@ -133,7 +135,7 @@ export default function RouteMapFinalViewPage() {
       </div>
 
       <SheetViewport mode={viewMode}>
-        <RouteMapSheet data={data} photos={photos} insetImage={insetImage} />
+        <RouteMapSheet data={data} photos={photos} insetImage={insetImage} satellitePicture={satellitePicture} />
       </SheetViewport>
     </div>
   );

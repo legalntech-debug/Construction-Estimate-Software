@@ -53,7 +53,7 @@ export const readableAngle = (deg: number) => {
 export const fitLabelInRing = (
   ring: PxPoint[],
   textWidthPerPx: number,
-  options: { maxFont: number; minFont: number; fill?: number }
+  options: { maxFont: number; minFont: number; fill?: number; lines?: number }
 ): FittedLabel | null => {
   if (ring.length < 3) return null;
   const fill = options.fill ?? 0.9;
@@ -91,7 +91,9 @@ export const fitLabelInRing = (
   const extentU = maxU - minU;
   const extentV = maxV - minV;
 
-  const fontPx = Math.min(options.maxFont, (extentU * fill) / textWidthPerPx, extentV * 0.7);
+  // A text of several lines is taller: its height is shared by the lines
+  const lines = options.lines ?? 1;
+  const fontPx = Math.min(options.maxFont, (extentU * fill) / textWidthPerPx, extentV * (lines === 1 ? 0.7 : 0.8 / lines));
   if (fontPx < options.minFont) return null;
   const c = pxCentroid(ring);
   return { x: c.x, y: c.y, angleDeg: textAngle, fontPx };
@@ -288,4 +290,22 @@ export const placeAround = (
     }
   }
   return sides[0](maxSteps * step);
+};
+
+// A text split in two lines of about the same length (at a space); null when it has no space
+export const splitInTwoLines = (text: string): [string, string] | null => {
+  const words = text.trim().split(/\s+/);
+  if (words.length < 2) return null;
+  let best: [string, string] | null = null;
+  let bestDiff = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(" ");
+    const b = words.slice(i).join(" ");
+    const diff = Math.abs(a.length - b.length);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = [a, b];
+    }
+  }
+  return best;
 };

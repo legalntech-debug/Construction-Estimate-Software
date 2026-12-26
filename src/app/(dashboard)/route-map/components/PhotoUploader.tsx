@@ -3,7 +3,7 @@
 // (printed on the location plan). The pictures are kept for this browser tab only (sessionStorage) because of their
 // size; the final view reads them from there.
 import { useEffect, useState } from "react";
-import { INSET_STORAGE_KEY, MAX_PHOTOS, PHOTOS_STORAGE_KEY } from "../../route-map-preview/engine/constants";
+import { INSET_STORAGE_KEY, MAX_PHOTOS, PHOTOS_STORAGE_KEY, SATELLITE_PICTURE_STORAGE_KEY } from "../../route-map-preview/engine/constants";
 import { compressImageFile } from "../../route-map-preview/engine/helpers";
 
 const btn = "border border-black px-3 py-2 min-h-[40px] font-bold uppercase text-xs sm:text-sm bg-white hover:bg-gray-100 cursor-pointer";
@@ -20,10 +20,13 @@ const store = (key: string, value: string | null) => {
 interface PhotoUploaderProps {
   // Called with the khasra image whenever it changes (the editor shows it on the location plan, like the sheet does)
   onInsetChange?: (image: string | null) => void;
+  // Called with the picture that the user supplies for the satellite view
+  onSatelliteChange?: (image: string | null) => void;
 }
 
-export default function PhotoUploader({ onInsetChange }: PhotoUploaderProps) {
+export default function PhotoUploader({ onInsetChange, onSatelliteChange }: PhotoUploaderProps) {
   const [photos, setPhotos] = useState<string[]>([]);
+  const [satellite, setSatellite] = useState<string | null>(null);
   const [inset, setInset] = useState<string | null>(null);
 
   useEffect(() => {
@@ -33,6 +36,9 @@ export default function PhotoUploader({ onInsetChange }: PhotoUploaderProps) {
       const savedInset = sessionStorage.getItem(INSET_STORAGE_KEY);
       setInset(savedInset);
       onInsetChange?.(savedInset);
+      const savedSatellite = sessionStorage.getItem(SATELLITE_PICTURE_STORAGE_KEY);
+      setSatellite(savedSatellite);
+      onSatelliteChange?.(savedSatellite);
     } catch {}
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -65,6 +71,49 @@ export default function PhotoUploader({ onInsetChange }: PhotoUploaderProps) {
     }
   };
 
+  // Ctrl+V pastes a screenshot from the clipboard as the satellite picture (Win+Shift+S, select the map, Ctrl+V)
+  const pasteScreenshot = async () => {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const type = item.types.find((t) => t.startsWith("image/"));
+        if (type) {
+          const blob = await item.getType(type);
+          await setSatellitePicture(new File([blob], "screenshot.png", { type }));
+          return;
+        }
+      }
+      alert("There is no picture in the clipboard. Take a screenshot first (Win+Shift+S).");
+    } catch {
+      alert("The browser did not allow reading the clipboard. Press Ctrl+V on this page instead.");
+    }
+  };
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea")) return;
+      const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
+      if (file) {
+        e.preventDefault();
+        setSatellitePicture(file);
+      }
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  });
+
+  const setSatellitePicture = async (file?: File) => {
+    if (!file) return;
+    try {
+      const url = await compressImageFile(file, 1800);
+      setSatellite(url);
+      store(SATELLITE_PICTURE_STORAGE_KEY, url);
+      onSatelliteChange?.(url);
+    } catch {
+      alert("Could not read the selected picture. Please try another file.");
+    }
+  };
+
   return (
     <section className="mt-4 border border-black overflow-hidden normal-case">
       <div className="bg-[#1e293b] text-white py-2.5 px-2 font-bold uppercase tracking-wider text-center text-sm sm:text-lg">
@@ -86,6 +135,24 @@ export default function PhotoUploader({ onInsetChange }: PhotoUploaderProps) {
                 <input type="file" accept="image/*" className="hidden" onChange={(e) => { addPhoto(e.target.files?.[0]); e.target.value = ""; }} />
               </label>
             )}
+          </div>
+        </div>
+
+        <div className="space-y-2 border-t border-black pt-3">
+          <div className="font-bold uppercase text-xs sm:text-sm">SATELLITE PICTURE (REPLACES THE AUTOMATIC SATELLITE VIEW)</div>
+          <div className="text-[11px] sm:text-xs text-gray-600">For the newest picture: open Google Maps in satellite view (🌍 button in the satellite step), take a screenshot of the map only (Win+Shift+S) and paste it here with Ctrl+V.</div>
+          <div className="flex flex-wrap items-center gap-3">
+            {satellite && (
+              <div className="relative border border-black">
+                <img src={satellite} alt="Satellite picture" className="h-24 w-auto block" />
+                <button onClick={() => { setSatellite(null); store(SATELLITE_PICTURE_STORAGE_KEY, null); onSatelliteChange?.(null); }} className="absolute top-0 right-0 bg-white border border-black px-2 font-bold" title="Remove picture">✕</button>
+              </div>
+            )}
+            <label className={btn}>
+              🛰 {satellite ? "REPLACE PICTURE" : "ADD SATELLITE PICTURE"}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => { setSatellitePicture(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+            <button onClick={pasteScreenshot} className={btn}>📋 PASTE SCREENSHOT (CTRL+V)</button>
           </div>
         </div>
 

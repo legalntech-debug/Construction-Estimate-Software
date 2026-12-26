@@ -54,6 +54,8 @@ export default function RouteMapInputPage() {
   const [uploaderKey, setUploaderKey] = useState(0);
   // Khasra image (kept in this tab): the editor shows it on the location plan, like the sheet does
   const [insetImage, setInsetImage] = useState<string | null>(null);
+  // Picture of the user for the satellite view (replaces the automatic view)
+  const [satellitePicture, setSatellitePicture] = useState<string | null>(null);
   const [feeMode, setFeeMode] = useState("AUTO");
   const [manualFee, setManualFee] = useState<number>(0);
   const [registeredFee, setRegisteredFee] = useState<number>(0);
@@ -538,9 +540,9 @@ export default function RouteMapInputPage() {
 
       {/* Location plan: the two maps, checked and fixed here; the final view only shows the result */}
       {isGeoFilled && plan.valid && plan.site && (
-        <LocationPlanEditor plan={plan} layout={layout} setLayout={setLayout} boundaries={boundaries} sideDims={sideDims} plotArea={plotArea} insetImage={insetImage} />
+        <LocationPlanEditor plan={plan} layout={layout} setLayout={setLayout} boundaries={boundaries} sideDims={sideDims} plotArea={plotArea} insetImage={insetImage} satellitePicture={satellitePicture} />
       )}
-      <PhotoUploader key={uploaderKey} onInsetChange={setInsetImage} />
+      <PhotoUploader key={uploaderKey} onInsetChange={setInsetImage} onSatelliteChange={setSatellitePicture} />
 
       {/* Action Buttons */}
       <div className="flex flex-col sm:flex-row gap-4 border-t border-black pt-4 mt-4">
